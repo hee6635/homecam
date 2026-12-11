@@ -57,6 +57,30 @@ class Prefs(context: Context) {
     fun ptzUrl(dir: String, steps: Int): String =
         "http://$host:$ptzPort/cgi-bin/ptz.cgi?dir=$dir&steps=$steps"
 
+    /** 홈어시스턴트 주소, 예: http://192.168.50.10:8123 */
+    var haUrl: String
+        get() = sp.getString("haUrl", "")!!
+        set(v) = sp.edit().putString("haUrl", v.trim().trimEnd('/')).apply()
+
+    /** 홈어시스턴트 장기 액세스 토큰 (폰 안에만 저장) */
+    var haToken: String
+        get() = sp.getString("haToken", "")!!
+        set(v) = sp.edit().putString("haToken", v.trim()).apply()
+
+    var haEntity: String
+        get() = sp.getString("haEntity", "camera.360_kamera")!!
+        set(v) = sp.edit().putString("haEntity", v.trim()).apply()
+
+    /** 홈어시스턴트 수동 녹화 한 번의 최대 길이(분). 중간에 멈출 수 있음 */
+    var haRecMinutes: Int
+        get() = sp.getInt("haRecMinutes", 10)
+        set(v) = sp.edit().putInt("haRecMinutes", v.coerceIn(1, 60)).apply()
+
+    /** 진행 중인 홈어시스턴트 녹화가 끝날 시각 (ms, 0 = 없음) */
+    var haRecEndsAt: Long
+        get() = sp.getLong("haRecEndsAt", 0)
+        set(v) = sp.edit().putLong("haRecEndsAt", v).apply()
+
     /** 녹화 설정/상태 (카메라 rec.cgi). query 예: "mode=sd", 빈 값이면 상태만 */
     fun recUrl(query: String = ""): String =
         "http://$host:$ptzPort/cgi-bin/rec.cgi" + if (query.isEmpty()) "" else "?$query"

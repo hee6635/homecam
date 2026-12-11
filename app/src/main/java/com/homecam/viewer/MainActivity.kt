@@ -31,7 +31,9 @@ import android.widget.TextView
 import android.widget.Toast
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Request
 import okhttp3.Response
 import org.videolan.libvlc.LibVLC
@@ -304,6 +306,71 @@ class MainActivity : Activity() {
         }
     }
 
+    // 홈어시스턴트 수동 녹화: 시작 = HA camera.record (정해진 최대 길이),
+    // 멈춤 = 카메라가 HA 연결을 끊고 남은 시간 동안 다시 못 붙게 함 (HA에는 멈춤 기능이 없음)
+    private val haHttp = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .build()
+
+    private fun toggleHaRecording(recordingNow: Boolean) {
+        val remainingMs = prefs.haRecEndsAt - System.currentTimeMillis()
+        if (recordingNow || remainingMs > 0) {
+            AlertDialog.Builder(this)
+                .setMessage("홈어시스턴트 녹화를 멈출까요?")
+                .setPositiveButton("멈추기") { _, _ ->
+                    val sec = (remainingMs / 1000).coerceIn(30, 3700)
+                    prefs.haRecEndsAt = 0
+                    fetchRecStatus("stop=$sec") {
+                        toast(if (it != null) "녹화를 멈췄어요 (몇 초 뒤 불 꺼짐)" else "카메라에 못 보냈어요")
+                    }
+                }
+                .setNegativeButton("취소", null)
+                .show()
+            return
+        }
+        if (prefs.haUrl.isEmpty() || prefs.haToken.isEmpty()) {
+            toast("설정에서 홈어시스턴트 주소와 토큰을 넣어 주세요")
+            showSettings()
+            return
+        }
+        val minutes = prefs.haRecMinutes
+        val body = JSONObject()
+            .put("entity_id", prefs.haEntity)
+            .put("filename", "/media/homecam/{{ now().strftime('%Y%m%d_%H%M%S') }}.mp4")
+            .put("duration", minutes * 60)
+            .toString()
+            .toRequestBody("application/json".toMediaType())
+        val req = Request.Builder()
+            .url("${prefs.haUrl}/api/services/camera/record")
+            .header("Authorization", "Bearer ${prefs.haToken}")
+            .post(body)
+            .build()
+        prefs.haRecEndsAt = System.currentTimeMillis() + minutes * 60_000L
+        toast("홈어시스턴트 녹화 시작 (최대 ${minutes}분)")
+        haHttp.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                // HA는 녹화가 시작될 때까지 답을 늦게 주기도 함: 시간 초과는 시작된 것으로 보고 카메라 상태로 확인
+                if (e is java.net.SocketTimeoutException) {
+                    ui.postDelayed({ fetchRecStatus() }, 4_000)
+                } else ui.post {
+                    prefs.haRecEndsAt = 0
+                    toast("홈어시스턴트에 연결하지 못했어요 (${prefs.haUrl})")
+                }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.use { it.code }
+                ui.post {
+                    when {
+                        code in 200..299 -> ui.postDelayed({ fetchRecStatus() }, 3_000)
+                        code == 401 -> { prefs.haRecEndsAt = 0; toast("홈어시스턴트 토큰이 맞지 않아요 (설정 확인)") }
+                        else -> { prefs.haRecEndsAt = 0; toast("홈어시스턴트 녹화 실패 ($code)") }
+                    }
+                }
+            }
+        })
+    }
+
     private fun toggleRecording() {
         val st = recStatus ?: run { toast("카메라 녹화 상태를 아직 못 읽었어요"); fetchRecStatus(); return }
         when (st.optString("mode")) {
@@ -314,7 +381,7 @@ class MainActivity : Activity() {
                 }
                 .setNegativeButton("취소", null)
                 .show()
-            "ha" -> toast("지금은 홈어시스턴트가 녹화해요 (설정에서 바꿀 수 있어요)")
+            "ha" -> toggleHaRecording(st.optBoolean("recording"))
             else -> {
                 if (!st.optBoolean("sd")) {
                     toast("카메라에 SD카드가 없어요 (FAT32 카드를 꽂아 주세요)")
@@ -465,6 +532,16 @@ class MainActivity : Activity() {
         }
         box.addView(recGroup)
         val recInfo = TextView(this).apply { text = "카메라에서 불러오는 중…"; box.addView(this) }
+        box.addView(TextView(this).apply {
+            text = "홈어시스턴트 녹화 (⏺ 누르면 시작, 다시 누르면 멈춤 · 파일은 HA 미디어 → homecam)"
+            setPadding(0, pad, 0, 0)
+        })
+        val haUrl = field("홈어시스턴트 주소 (예: http://192.168.50.10:8123)", prefs.haUrl, false)
+        val haToken = field("장기 액세스 토큰 (HA 프로필 → 보안 맨 아래에서 만들기)", prefs.haToken, false).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val haEntity = field("카메라 엔티티", prefs.haEntity, false)
+        val haMinutes = field("한 번 녹화 최대 길이 (분, 1~60)", prefs.haRecMinutes.toString(), true)
         var recLoaded: String? = null
         http.newCall(Request.Builder().url(prefs.recUrl()).build()).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -495,6 +572,10 @@ class MainActivity : Activity() {
                 prefs.invertPan = invPan.isChecked
                 prefs.invertTilt = invTilt.isChecked
                 prefs.useUdp = udp.isChecked
+                prefs.haUrl = haUrl.text.toString()
+                prefs.haToken = haToken.text.toString()
+                prefs.haEntity = haEntity.text.toString().ifBlank { "camera.360_kamera" }
+                haMinutes.text.toString().toIntOrNull()?.let { prefs.haRecMinutes = it }
                 val picked = recButtons.indexOfFirst { it.isChecked }
                 if (recLoaded != null && picked >= 0 && recModes[picked].first != recLoaded) {
                     setRecMode(recModes[picked].first, recModes[picked].second)
