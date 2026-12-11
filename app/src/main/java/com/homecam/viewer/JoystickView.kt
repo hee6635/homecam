@@ -49,7 +49,8 @@ class JoystickView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         cx = w / 2f
         cy = h / 2f
-        radius = min(w, h) / 2f - rimPaint.strokeWidth
+        // 남은 공간에 맞춰 크기 결정 (최대 지름 170dp)
+        radius = min(min(w, h) / 2f, 85 * density) - rimPaint.strokeWidth
         knobR = radius * 0.34f
         knobX = cx
         knobY = cy
@@ -90,6 +91,8 @@ class JoystickView @JvmOverloads constructor(
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                // 원 바깥 빈 곳을 누른 건 무시
+                if (e.actionMasked == MotionEvent.ACTION_DOWN && hypot(e.x - cx, e.y - cy) > radius) return false
                 parent?.requestDisallowInterceptTouchEvent(true)
                 var dx = e.x - cx
                 var dy = e.y - cy

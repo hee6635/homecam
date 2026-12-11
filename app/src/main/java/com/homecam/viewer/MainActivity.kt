@@ -54,7 +54,6 @@ class MainActivity : Activity() {
     private lateinit var videoLayout: VLCVideoLayout
     private lateinit var status: TextView
     private lateinit var statusLine: TextView
-    private lateinit var livePill: TextView
     private lateinit var btnStream: TextView
     private lateinit var btnSound: TextView
     private lateinit var btnRec: TextView
@@ -95,7 +94,6 @@ class MainActivity : Activity() {
         videoLayout = findViewById(R.id.videoLayout)
         status = findViewById(R.id.status)
         statusLine = findViewById(R.id.statusLine)
-        livePill = findViewById(R.id.livePill)
         btnStream = findViewById(R.id.btnStream)
         btnSound = findViewById(R.id.btnSound)
         btnRec = findViewById(R.id.btnRec)
@@ -134,7 +132,7 @@ class MainActivity : Activity() {
             restartPlayback()   // 소리 끔 = 오디오 자체를 받지 않음 (지연 영향 없음)
         }
         updateSoundLabel()
-        livePill.setOnLongClickListener { toggleClock(); true }
+        statusLine.setOnLongClickListener { toggleClock(); true }
         btnRec.setOnClickListener { toggleRecording() }
         actRec.setOnClickListener { toggleRecording() }
         btnFull.setOnClickListener { toggleFullscreen() }
@@ -322,11 +320,6 @@ class MainActivity : Activity() {
             s.setSpan(android.text.style.ForegroundColorSpan(0xFFFF6B60.toInt()), i, text.length, 0)
         }
         statusLine.text = s
-        val q = if (prefs.useMain) "FHD" else "저지연"
-        val pill = if (playing) "● LIVE  ·  $q" else "● 연결 중"
-        val ps = android.text.SpannableString(pill)
-        ps.setSpan(android.text.style.ForegroundColorSpan(if (playing) 0xFFFF3B30.toInt() else 0xFF9AA5B4.toInt()), 0, 1, 0)
-        livePill.text = ps
     }
 
     private var reconnecting = false

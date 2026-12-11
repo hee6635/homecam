@@ -134,7 +134,8 @@ class ZoomVideoFrame @JvmOverloads constructor(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (keepAspect) {
             val w = MeasureSpec.getSize(widthMeasureSpec)
-            val h = w * 9 / 16
+            // 16:9, 단 화면 높이의 절반을 넘지 않게 (아래 버튼 자리 확보)
+            val h = minOf(w * 9 / 16, resources.displayMetrics.heightPixels / 2)
             super.onMeasure(
                 MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY),
