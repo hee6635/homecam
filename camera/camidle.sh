@@ -6,8 +6,16 @@
 CTL=/mnt/data/bin/camctl.sh
 last_seen=$(cut -d. -f1 /proc/uptime)
 acted=0
+cal=0
 while :; do
     sleep 3
+    # motord --calibrate (ptz_autostart.sh) takes about 25 s; then set the position and go home
+    if [ -f /tmp/motor/calibrating ]; then
+        cal=$((cal + 1))
+        [ $cal -ge 11 ] && { cal=0; $CTL calibrated; }
+        continue
+    fi
+    cal=0
     idle_mode=none; idle_delay=120
     [ -f /mnt/data/etc/cam.conf ] && . /mnt/data/etc/cam.conf
     now=$(cut -d. -f1 /proc/uptime)

@@ -87,6 +87,10 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putLong("haRecEndsAt", v).apply()
 
     /** 녹화 설정/상태 (카메라 rec.cgi). query 예: "mode=sd", 빈 값이면 상태만 */
+    /** 카메라 위치/기본 위치/절전/LED (cam.cgi). 항상 상태 JSON 을 돌려줌 */
+    fun camUrl(query: String = ""): String =
+        "http://$host:$ptzPort/cgi-bin/cam.cgi" + if (query.isEmpty()) "" else "?$query"
+
     fun recUrl(query: String = ""): String =
         "http://$host:$ptzPort/cgi-bin/rec.cgi" + if (query.isEmpty()) "" else "?$query"
 }

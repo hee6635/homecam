@@ -154,7 +154,7 @@ class MainActivity : Activity() {
         comingSoon(R.id.actTalk, "양방향 대화", "카메라 스피커를 직접 쓰는 방법을 찾는 중이에요")
         comingSoon(R.id.actSiren, "경보 사이렌", "카메라 스피커를 직접 쓰는 방법을 찾는 중이에요")
         comingSoon(R.id.actLight, "조명/야간", "주간/야간을 고정하는 방법을 찾는 중이에요")
-        comingSoon(R.id.actPreset, "프리셋 위치", "카메라가 위치를 기억하게 만들어야 해요")
+        findViewById<View>(R.id.actPreset).setOnClickListener { showPresetMenu() }
 
         // 시스템 바 영역만큼 여백 (세로일 때만; 전체화면에서는 바를 숨김)
         val root = findViewById<View>(R.id.root)
@@ -216,6 +216,7 @@ class MainActivity : Activity() {
         if (clock.visibility == View.VISIBLE) ui.post(clockTick)
         startPlayback()
         ui.post(recPoll)
+        checkCamState()
     }
 
     override fun onStop() {
@@ -449,6 +450,51 @@ class MainActivity : Activity() {
         showStatus(msg)
         ui.removeCallbacks(reconnect)
         ui.postDelayed(reconnect, 2_000)
+    }
+
+    // ───────────────────────── 카메라 위치 / 절전 / LED (cam.cgi) ─────────────────────────
+
+    private val camHttp = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)   // 이동이 끝날 때까지 기다렸다 답함
+        .build()
+
+    private fun camCall(query: String, then: (JSONObject?) -> Unit) {
+        camHttp.newCall(Request.Builder().url(prefs.camUrl(query)).build()).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) { ui.post { then(null) } }
+            override fun onResponse(call: Call, response: Response) {
+                val st = response.use { r -> runCatching { JSONObject(r.body!!.string()) }.getOrNull() }
+                ui.post { then(st) }
+            }
+        })
+    }
+
+    /** 앱을 열 때: 카메라가 절전 중이면 알려줌 (보기 시작하면 카메라가 알아서 깨어남) */
+    private fun checkCamState() {
+        camCall("") { st ->
+            if (st == null) return@camCall
+            when {
+                st.optBoolean("sleep") -> toast("카메라를 깨우는 중… (기본 위치로 돌아가요)")
+                st.optBoolean("calibrating") -> toast("카메라가 위치를 맞추는 중이에요 (30초쯤)")
+            }
+        }
+    }
+
+    private fun showPresetMenu() {
+        AlertDialog.Builder(this)
+            .setTitle("프리셋 위치")
+            .setItems(arrayOf("기본 위치로 이동", "지금 위치를 기본 위치로 저장")) { _, which ->
+                if (which == 0) {
+                    toast("기본 위치로 돌아가는 중…")
+                    camCall("home") { if (it == null) toast("카메라에 못 보냈어요") }
+                } else {
+                    camCall("savehome") {
+                        toast(if (it != null) "지금 위치를 기본 위치로 저장했어요" else "카메라에 못 보냈어요")
+                    }
+                }
+            }
+            .setNegativeButton("닫기", null)
+            .show()
     }
 
     // ───────────────────────── 녹화 버튼 ─────────────────────────
@@ -755,6 +801,39 @@ class MainActivity : Activity() {
         }
         val haEntity = field("카메라 엔티티", prefs.haEntity, false)
         val haMinutes = field("한 번 녹화 최대 길이 (분, 1~60)", prefs.haRecMinutes.toString(), true)
+        // 화면을 안 볼 때 / LED: 카메라 cam.cgi 에서 읽어오고, 저장할 때 바뀌었으면 보냄
+        fun radios(title: String, options: List<Pair<String, String>>): List<RadioButton> {
+            box.addView(TextView(this).apply { text = title; setPadding(0, pad, 0, 0) })
+            val g = RadioGroup(this)
+            val bs = options.map { (_, label) ->
+                RadioButton(this).apply { text = label; id = View.generateViewId(); isEnabled = false; g.addView(this) }
+            }
+            box.addView(g)
+            return bs
+        }
+        val idleModes = listOf(
+            "none" to "그대로 두기",
+            "home" to "기본 위치로 돌아가기",
+            "sleep" to "절전: 천장을 보고 녹화 멈춤 (앱을 열면 다시 깨어남)",
+        )
+        val idleButtons = radios("화면을 안 볼 때 (홈어시스턴트는 '보는 중'으로 안 침)", idleModes)
+        val idleDelay = field("얼마나 지나면 (초, 10 이상)", "120", true)
+        box.addView(TextView(this).apply {
+            text = "기본 위치는 '프리셋 위치' 버튼에서 저장해요"
+            setTextColor(0xFF8A97A8.toInt())
+        })
+        val ledModes = listOf("off" to "끔", "orange" to "주황", "blue" to "파랑")
+        val ledButtons = radios("카메라 LED", ledModes)
+        var camLoaded: JSONObject? = null
+        camCall("") { st ->
+            if (st == null) return@camCall
+            camLoaded = st
+            (idleButtons + ledButtons).forEach { it.isEnabled = true }
+            idleButtons[idleModes.indexOfFirst { it.first == st.optString("idle") }.coerceAtLeast(0)].isChecked = true
+            ledButtons[ledModes.indexOfFirst { it.first == st.optString("led") }.coerceAtLeast(0)].isChecked = true
+            idleDelay.setText(st.optInt("delay", 120).toString())
+        }
+
         var recLoaded: String? = null
         http.newCall(Request.Builder().url(prefs.recUrl()).build()).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -791,6 +870,18 @@ class MainActivity : Activity() {
                 prefs.haToken = haToken.text.toString()
                 prefs.haEntity = haEntity.text.toString().ifBlank { "camera.360_kamera" }
                 haMinutes.text.toString().toIntOrNull()?.let { prefs.haRecMinutes = it }
+                camLoaded?.let { st ->
+                    val q = mutableListOf<String>()
+                    val idle = idleButtons.indexOfFirst { it.isChecked }
+                    val delay = idleDelay.text.toString().toIntOrNull()?.coerceIn(10, 86400) ?: st.optInt("delay", 120)
+                    if (idle >= 0 && (idleModes[idle].first != st.optString("idle") || delay != st.optInt("delay")))
+                        q += "idle=${idleModes[idle].first}&delay=$delay"
+                    val led = ledButtons.indexOfFirst { it.isChecked }
+                    if (led >= 0 && ledModes[led].first != st.optString("led")) q += "led=${ledModes[led].first}"
+                    if (q.isNotEmpty()) camCall(q.joinToString("&")) {
+                        toast(if (it != null) "카메라 설정을 바꿨어요" else "카메라 설정을 못 보냈어요")
+                    }
+                }
                 val picked = recButtons.indexOfFirst { it.isChecked }
                 if (recLoaded != null && picked >= 0 && recModes[picked].first != recLoaded) {
                     setRecMode(recModes[picked].first, recModes[picked].second)

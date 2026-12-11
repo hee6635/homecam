@@ -11,14 +11,16 @@
 #   camctl.sh goto H V | home | savehome
 #   camctl.sh sleep | wake                      park at the ceiling and pause recording / back home
 #   camctl.sh led off|orange|blue               status LED (kept in cam.conf, applied at boot)
-#   camctl.sh calibrated                        called once motord --calibrate has finished
+#   camctl.sh calibrated                        camidle.sh calls it once motord --calibrate has finished
 #   camctl.sh json                              status for cam.cgi
 CONF=/mnt/data/etc/cam.conf
 POS=/tmp/motor/pos
 EV=/tmp/motor/event
 ST=/tmp/motor/status
-HMAX=73
-VMAX=20
+# Physical range after calibration (the motor library steps 0..141 / 0..36; calibration leaves
+# 0 0 at 86 / 20 steps from the far ends). Going past an end stop loses steps, so stay inside.
+HMIN=-54; HMAX=73
+VMIN=-15; VMAX=20
 SLEEP_V=20          # parked: looking at the ceiling (the lens cannot turn into the body)
 
 home_h=0; home_v=0; idle_mode=none; idle_delay=120; led=orange
@@ -40,7 +42,7 @@ lock() {
 }
 unlock() { rmdir /tmp/motor/lock 2>/dev/null; }
 
-clamp() { v=$1; m=$2; [ "$v" -gt "$m" ] && v=$m; [ "$v" -lt "-$m" ] && v=-$m; echo "$v"; }
+clamp() { v=$1; [ "$v" -lt "$2" ] && v=$2; [ "$v" -gt "$3" ] && v=$3; echo "$v"; }
 
 # one motord move, waits until it is done (about 70 ms per step)
 raw_move() {
@@ -55,7 +57,7 @@ raw_move() {
 
 # move to H V (clamped); caller holds the lock
 move_to() {
-    th=$(clamp "$1" $HMAX); tv=$(clamp "$2" $VMAX)
+    th=$(clamp "$1" $HMIN $HMAX); tv=$(clamp "$2" $VMIN $VMAX)
     read_pos
     raw_move pan $((th - H))
     echo "$th $V" > "$POS"
