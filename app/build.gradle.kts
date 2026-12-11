@@ -11,8 +11,8 @@ android {
         applicationId = "com.homecam.viewer"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
 
         // 대부분의 폰(64비트)과 구형 32비트 폰만 포함해서 APK 크기를 줄임
         ndk {
@@ -20,11 +20,26 @@ android {
         }
     }
 
+    // 고정 서명 키 (GitHub 시크릿 → CI 환경 변수). 키가 같아야 새 APK를 덮어 설치할 수 있음.
+    val ksPath = System.getenv("SIGNING_KEYSTORE")
+    signingConfigs {
+        if (ksPath != null) {
+            create("fixed") {
+                storeFile = file(ksPath)
+                storeType = "pkcs12"
+                storePassword = System.getenv("SIGNING_PASSWORD")
+                keyAlias = System.getenv("SIGNING_ALIAS")
+                keyPassword = System.getenv("SIGNING_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // 개인용 앱이라 debug 키로 서명 (설치만 되면 됨)
-            signingConfig = signingConfigs.getByName("debug")
+            // CI에선 고정 키, 로컬 빌드에선 debug 키
+            signingConfig = if (ksPath != null) signingConfigs.getByName("fixed")
+            else signingConfigs.getByName("debug")
         }
     }
 

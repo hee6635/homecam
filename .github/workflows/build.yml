@@ -23,8 +23,25 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Prepare signing key
+        env:
+          KS_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          KS_PW: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/homecam.p12"
+          ALIAS=$(keytool -list -keystore "$RUNNER_TEMP/homecam.p12" -storetype pkcs12 -storepass "$KS_PW" -v | sed -n 's/^Alias name: //p' | head -n1)
+          echo "Key alias: $ALIAS"
+          test -n "$ALIAS"
+          echo "SIGNING_KEYSTORE=$RUNNER_TEMP/homecam.p12" >> "$GITHUB_ENV"
+          echo "SIGNING_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+          echo "SIGNING_PASSWORD=$KS_PW" >> "$GITHUB_ENV"
+
       - name: Build APK
         run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Verify signature
+        run: |
+          "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -n1)/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk | grep -i "subject"
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk HomeCam.apk
