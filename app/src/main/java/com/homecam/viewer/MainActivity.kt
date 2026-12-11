@@ -49,8 +49,6 @@ class MainActivity : Activity() {
     private lateinit var btnStream: Button
     private lateinit var btnSound: Button
     private lateinit var clock: TextView
-    private lateinit var dateText: TextView
-    private lateinit var timeText: TextView
     private val clockFmt = SimpleDateFormat("HH:mm:ss.SS", Locale.US)
 
     private var libVlc: LibVLC? = null
@@ -81,8 +79,6 @@ class MainActivity : Activity() {
         status = findViewById(R.id.status)
         btnStream = findViewById(R.id.btnStream)
         clock = findViewById(R.id.clock)
-        dateText = findViewById(R.id.dateText)
-        timeText = findViewById(R.id.timeText)
 
         bindPtz(findViewById(R.id.btnUp), "up")
         bindPtz(findViewById(R.id.btnDown), "down")
@@ -146,14 +142,12 @@ class MainActivity : Activity() {
         super.onStart()
         hideSystemBars()
         active = true
-        ui.post(dateTimeTick)
         if (clock.visibility == View.VISIBLE) ui.post(clockTick)
         startPlayback()
     }
 
     override fun onStop() {
         active = false
-        ui.removeCallbacks(dateTimeTick)
         ui.removeCallbacks(clockTick)
         stopPlayback()
         super.onStop()
@@ -393,21 +387,6 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("취소", null)
             .show()
-    }
-
-    // ───────────────────────── 날짜·시간 표시줄 ─────────────────────────
-
-    private val dateFmt = SimpleDateFormat("yyyy. M. d (E)", Locale.KOREAN)   // 2026. 12. 11 (금)
-    private val timeFmt = SimpleDateFormat("a h:mm:ss", Locale.KOREAN)        // 오후 10:54:21
-
-    /** 매 초 정각에 맞춰 갱신 */
-    private val dateTimeTick = object : Runnable {
-        override fun run() {
-            val now = Date()
-            dateText.text = dateFmt.format(now)
-            timeText.text = timeFmt.format(now)
-            ui.postDelayed(this, 1000 - (System.currentTimeMillis() % 1000) + 5)
-        }
     }
 
     // ───────────────────────── 지연 측정 시계 ─────────────────────────
