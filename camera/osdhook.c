@@ -155,11 +155,17 @@ static void tweak_upd(u32 *a)
     (void)probed;
     if (a[4] != 420 || a[5] != 48) return;
     unsigned char *y = (unsigned char *)(uintptr_t)a[1];
+    unsigned char *uv = y + 420 * 48;
+    static const unsigned char band[8][3] = {
+        { 0, 128, 128 }, { 1, 128, 128 }, { 8, 128, 128 }, { 0, 0, 0 },
+        { 16, 0, 0 }, { 255, 255, 255 }, { 0, 255, 255 }, { 235, 128, 128 } };
     for (int r = 0; r < 48; r++)
-        for (int x = 0; x < 300; x++)
-            y[r * 420 + x] = x < 100 ? 0x00 : x < 200 ? 0x10 : 0x80;
-}
-#define tweak_MI_OSD_CreateYuvWidget     tweak_none
+        for (int x = 0; x < 416; x++) {
+            const unsigned char *b = band[x / 52];
+            y[r * 420 + x] = b[0];
+            if (!(r & 1)) { uv[(r / 2) * 420 + (x & ~1)] = b[1]; uv[(r / 2) * 420 + (x | 1)] = b[2]; }
+        }
+}#define tweak_MI_OSD_CreateYuvWidget     tweak_none
 #define tweak_MI_OSD_UpdateYuvWidget     tweak_upd
 #define tweak_MI_OSD_CreateRectWidgetEx  tweak_rect
 #define tweak_MI_OSD_UpdateRectWidget    tweak_none
