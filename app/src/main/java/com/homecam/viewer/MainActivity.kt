@@ -132,7 +132,14 @@ class MainActivity : Activity() {
             restartPlayback()   // 소리 끔 = 오디오 자체를 받지 않음 (지연 영향 없음)
         }
         updateSoundLabel()
-        statusLine.setOnLongClickListener { toggleClock(); true }
+        findViewById<View>(R.id.title).setOnLongClickListener { toggleClock(); true }
+        // 영상 크기가 정해진 뒤 조이스틱 자리 맞추기
+        findViewById<View>(R.id.root).addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob ->
+            if (b - t != ob - ot) ui.post { fitControls() }
+        }
+        findViewById<View>(R.id.controls).addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob ->
+            if (b - t != ob - ot) ui.post { fitControls() }
+        }
         btnRec.setOnClickListener { toggleRecording() }
         actRec.setOnClickListener { toggleRecording() }
         btnFull.setOnClickListener { toggleFullscreen() }
@@ -254,7 +261,8 @@ class MainActivity : Activity() {
     private fun applyOrientation() {
         val land = isLandscape()
         val gone = if (land) View.GONE else View.VISIBLE
-        listOf(R.id.header, R.id.statusLine, R.id.controls, R.id.navBar).forEach { findViewById<View>(it).visibility = gone }
+        listOf(R.id.header, R.id.controls, R.id.navBar).forEach { findViewById<View>(it).visibility = gone }
+        fitControls()
         findViewById<View>(R.id.miniJoystick).visibility = if (land) View.VISIBLE else View.GONE
         val card = findViewById<View>(R.id.videoCard)
         val lp = card.layoutParams as LinearLayout.LayoutParams
@@ -270,6 +278,36 @@ class MainActivity : Activity() {
         btnFull.setImageResource(if (land) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
         applySystemBars()
         findViewById<View>(R.id.root).requestApplyInsets()
+    }
+
+    /**
+     * 조이스틱은 크기 고정. 영상 아래 공간이 모자라면 조종 영역을 위로 올려
+     * 조이스틱이 영상 아래쪽에 걸치게 함 (이때 "카메라 방향 제어" 글자는 숨김)
+     */
+    private var joyLabelH = 0
+    private fun fitControls() {
+        val c = findViewById<LinearLayout>(R.id.controls)
+        val lp = c.layoutParams as LinearLayout.LayoutParams
+        if (isLandscape()) {
+            if (lp.topMargin != 0) { lp.topMargin = 0; c.layoutParams = lp }
+            return
+        }
+        if (c.height == 0) return
+        val label = findViewById<View>(R.id.joyLabel)
+        if (label.visibility == View.VISIBLE && label.height > 0) joyLabelH = label.height
+        fun full(id: Int): Int {
+            val v = findViewById<View>(id)
+            val m = v.layoutParams as ViewGroup.MarginLayoutParams
+            return v.layoutParams.height.coerceAtLeast(v.height) + m.topMargin + m.bottomMargin
+        }
+        val avail = c.height + lp.topMargin.coerceAtMost(0).let { -it }
+        var need = c.paddingTop + c.paddingBottom + full(R.id.joystick) + full(R.id.actRow1) + full(R.id.actRow2) + joyLabelH
+        var showLabel = true
+        if (need > avail) { showLabel = false; need -= joyLabelH }
+        val margin = -(need - avail).coerceAtLeast(0)
+        val labelVis = if (showLabel) View.VISIBLE else View.GONE
+        if (label.visibility != labelVis) label.visibility = labelVis
+        if (lp.topMargin != margin) { lp.topMargin = margin; c.layoutParams = lp }
     }
 
     private fun applySystemBars() {
