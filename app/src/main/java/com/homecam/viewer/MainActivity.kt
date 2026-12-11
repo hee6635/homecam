@@ -53,9 +53,16 @@ class MainActivity : Activity() {
     private lateinit var prefs: Prefs
     private lateinit var videoLayout: VLCVideoLayout
     private lateinit var status: TextView
-    private lateinit var btnStream: Button
-    private lateinit var btnSound: ImageButton
-    private lateinit var btnRec: ImageButton
+    private lateinit var statusLine: TextView
+    private lateinit var livePill: TextView
+    private lateinit var btnStream: TextView
+    private lateinit var btnSound: TextView
+    private lateinit var btnRec: TextView
+    private lateinit var actRec: TextView
+    private lateinit var btnFull: ImageButton
+    private lateinit var zoomFrame: ZoomVideoFrame
+    private lateinit var zoomChip: TextView
+    private val dp get() = resources.displayMetrics.density
     /** 카메라 rec.cgi 마지막 상태 (null = 아직 모름) */
     private var recStatus: JSONObject? = null
     private lateinit var clock: TextView
@@ -87,20 +94,39 @@ class MainActivity : Activity() {
         prefs = Prefs(this)
         videoLayout = findViewById(R.id.videoLayout)
         status = findViewById(R.id.status)
+        statusLine = findViewById(R.id.statusLine)
+        livePill = findViewById(R.id.livePill)
         btnStream = findViewById(R.id.btnStream)
+        btnSound = findViewById(R.id.btnSound)
+        btnRec = findViewById(R.id.btnRec)
+        actRec = findViewById(R.id.actRec)
+        btnFull = findViewById(R.id.btnFull)
+        zoomFrame = findViewById(R.id.zoomFrame)
+        zoomChip = findViewById(R.id.zoomChip)
         clock = findViewById(R.id.clock)
+        findViewById<TextView>(R.id.title).text = "🏠 ${prefs.camName}"
 
-        bindPtz(findViewById(R.id.btnUp), "up")
-        bindPtz(findViewById(R.id.btnDown), "down")
-        bindPtz(findViewById(R.id.btnLeft), "left")
-        bindPtz(findViewById(R.id.btnRight), "right")
+        // 아이콘 크기 맞추기 (벡터 기본 24dp)
+        listOf(btnSound, btnRec).forEach { sizeIcons(it, 15) }
+        listOf(R.id.actTalk, R.id.actShot, R.id.actRec, R.id.actSiren, R.id.actLight, R.id.actPreset)
+            .forEach { sizeIcons(findViewById(it), 20) }
+        listOf(R.id.navLive, R.id.navPlayback, R.id.navSettings).forEach { sizeIcons(findViewById(it), 24) }
+
+        // 방향 조종: 큰 조이스틱, 전체화면 작은 조이스틱, 영상 끌기
+        findViewById<JoystickView>(R.id.joystick).onDirection = ::ptzHold
+        findViewById<JoystickView>(R.id.miniJoystick).onDirection = ::ptzHold
+        zoomFrame.onDragDir = ::ptzHold
+        zoomFrame.onZoomChanged = { s ->
+            zoomChip.visibility = if (s > 1f) View.VISIBLE else View.GONE
+            zoomChip.text = String.format(Locale.US, "%.1f× ✕", s)
+        }
+        zoomChip.setOnClickListener { zoomFrame.resetZoom() }
 
         btnStream.setOnClickListener {
             prefs.useMain = !prefs.useMain
             updateStreamLabel()
             restartPlayback()
         }
-        btnSound = findViewById(R.id.btnSound)
         btnSound.setOnClickListener {
             prefs.soundOn = !prefs.soundOn
             updateSoundLabel()
@@ -108,16 +134,41 @@ class MainActivity : Activity() {
             restartPlayback()   // 소리 끔 = 오디오 자체를 받지 않음 (지연 영향 없음)
         }
         updateSoundLabel()
-        findViewById<View>(R.id.btnClock).setOnClickListener { toggleClock() }
-        findViewById<View>(R.id.btnShot).setOnClickListener { takeScreenshot() }
-        findViewById<View>(R.id.btnSettings).setOnClickListener { showSettings() }
-        btnRec = findViewById(R.id.btnRec)
+        livePill.setOnLongClickListener { toggleClock(); true }
         btnRec.setOnClickListener { toggleRecording() }
-        findViewById<View>(R.id.btnPlayback).setOnClickListener {
+        actRec.setOnClickListener { toggleRecording() }
+        btnFull.setOnClickListener { toggleFullscreen() }
+        findViewById<View>(R.id.actShot).setOnClickListener { takeScreenshot(share = false) }
+        findViewById<View>(R.id.btnShare).setOnClickListener { takeScreenshot(share = true) }
+        findViewById<View>(R.id.navSettings).setOnClickListener { showSettings() }
+        findViewById<View>(R.id.navPlayback).setOnClickListener {
             startActivity(android.content.Intent(this, PlaybackActivity::class.java))
         }
 
+        // 아직 준비 중인 기능
+        comingSoon(R.id.actTalk, "양방향 대화", "카메라 스피커를 직접 쓰는 방법을 찾는 중이에요")
+        comingSoon(R.id.actSiren, "경보 사이렌", "카메라 스피커를 직접 쓰는 방법을 찾는 중이에요")
+        comingSoon(R.id.actLight, "조명/야간", "주간/야간을 고정하는 방법을 찾는 중이에요")
+        comingSoon(R.id.actPreset, "프리셋 위치", "카메라가 위치를 기억하게 만들어야 해요")
+
+        // 시스템 바 영역만큼 여백 (세로일 때만; 전체화면에서는 바를 숨김)
+        val root = findViewById<View>(R.id.root)
+        root.setOnApplyWindowInsetsListener { v, ins ->
+            @Suppress("DEPRECATION")
+            if (isLandscape()) v.setPadding(0, 0, 0, 0)
+            else v.setPadding(ins.systemWindowInsetLeft, ins.systemWindowInsetTop,
+                ins.systemWindowInsetRight, ins.systemWindowInsetBottom)
+            ins
+        }
+        @Suppress("DEPRECATION")
+        window.statusBarColor = 0xFF0E1621.toInt()
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = 0xFF121A25.toInt()
+
         updateStreamLabel()
+        updateRecLabel()
+        updateStatusLine()
+        applyOrientation()
 
         updater = Updater(this)
         updater.check { rel -> askUpdate(rel) }
@@ -155,7 +206,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        hideSystemBars()
+        applySystemBars()
         active = true
         if (clock.visibility == View.VISIBLE) ui.post(clockTick)
         startPlayback()
@@ -166,14 +217,119 @@ class MainActivity : Activity() {
         active = false
         ui.removeCallbacks(clockTick)
         ui.removeCallbacks(recPoll)
+        ptzHold(null)
         stopPlayback()
         super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) applySystemBars()
     }
+
+    // ───────────────────────── 세로 / 전체화면(가로) ─────────────────────────
+
+    private fun isLandscape() =
+        resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyOrientation()
+    }
+
+    /** 전체화면 버튼: 가로로 돌려서 영상만 크게, 다시 누르면 세로 */
+    private fun toggleFullscreen() {
+        requestedOrientation = if (isLandscape()) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (isLandscape()) {
+            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
+    private fun applyOrientation() {
+        val land = isLandscape()
+        val gone = if (land) View.GONE else View.VISIBLE
+        listOf(R.id.header, R.id.statusLine, R.id.controls, R.id.navBar).forEach { findViewById<View>(it).visibility = gone }
+        findViewById<View>(R.id.miniJoystick).visibility = if (land) View.VISIBLE else View.GONE
+        val card = findViewById<View>(R.id.videoCard)
+        val lp = card.layoutParams as LinearLayout.LayoutParams
+        val m = if (land) 0 else (14 * dp).toInt()
+        lp.setMargins(m, m, m, 0)
+        lp.height = if (land) 0 else ViewGroup.LayoutParams.WRAP_CONTENT
+        lp.weight = if (land) 1f else 0f
+        card.layoutParams = lp
+        // 둥근 모서리 (세로일 때만)
+        card.clipToOutline = !land
+        card.setBackgroundResource(if (land) android.R.color.black else R.drawable.bg_video_card)
+        zoomFrame.keepAspect = !land
+        btnFull.setImageResource(if (land) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
+        applySystemBars()
+        findViewById<View>(R.id.root).requestApplyInsets()
+    }
+
+    private fun applySystemBars() {
+        if (isLandscape()) hideSystemBars() else showSystemBars()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.show(WindowInsets.Type.systemBars())
+        } else {
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        }
+    }
+
+    /** 벡터 아이콘을 글자 옆에 맞는 크기로 */
+    private fun sizeIcons(tv: TextView, sizeDp: Int) {
+        val px = (sizeDp * dp).toInt()
+        val d = tv.compoundDrawablesRelative
+        d.forEach { it?.setBounds(0, 0, px, px) }
+        tv.setCompoundDrawablesRelative(d[0], d[1], d[2], d[3])
+    }
+
+    private fun comingSoon(id: Int, name: String, why: String) {
+        val tv = findViewById<TextView>(id)
+        val s = android.text.SpannableString("$name\n준비 중")
+        val start = name.length + 1
+        s.setSpan(android.text.style.RelativeSizeSpan(0.78f), start, s.length, 0)
+        s.setSpan(android.text.style.ForegroundColorSpan(0xFF7F8C9D.toInt()), start, s.length, 0)
+        tv.text = s
+        tv.alpha = 0.6f
+        tv.setOnClickListener { toast("$name: 준비 중 · $why") }
+    }
+
+    /** 상태 줄: 연결 상태 + 녹화 중 */
+    private fun updateStatusLine() {
+        val recording = recStatus?.optBoolean("recording") == true
+        val conn = when {
+            playing -> "실시간 스트리밍 · 연결 양호"
+            reconnecting -> "다시 연결하는 중…"
+            else -> "연결 중… ${prefs.host}"
+        }
+        val text = (if (playing) "● " else "○ ") + conn + if (recording) "  ·  ⏺ 녹화 중" else ""
+        val s = android.text.SpannableString(text)
+        s.setSpan(android.text.style.ForegroundColorSpan(if (playing) 0xFFFF3B30.toInt() else 0xFF7F8C9D.toInt()), 0, 1, 0)
+        if (recording) {
+            val i = text.indexOf('⏺')
+            s.setSpan(android.text.style.ForegroundColorSpan(0xFFFF6B60.toInt()), i, text.length, 0)
+        }
+        statusLine.text = s
+        val q = if (prefs.useMain) "FHD" else "저지연"
+        val pill = if (playing) "● LIVE  ·  $q" else "● 연결 중"
+        val ps = android.text.SpannableString(pill)
+        ps.setSpan(android.text.style.ForegroundColorSpan(if (playing) 0xFFFF3B30.toInt() else 0xFF9AA5B4.toInt()), 0, 1, 0)
+        livePill.text = ps
+    }
+
+    private var reconnecting = false
 
     // ───────────────────────── 영상 ─────────────────────────
 
@@ -195,12 +351,16 @@ class MainActivity : Activity() {
                 when (event.type) {
                     MediaPlayer.Event.Playing -> {
                         playing = true
+                        reconnecting = false
                         ui.removeCallbacks(watchdog)
                         showStatus(null)
+                        ui.post { updateStatusLine() }
                     }
                     MediaPlayer.Event.EncounteredError,
                     MediaPlayer.Event.EndReached -> {
                         playing = false
+                        reconnecting = true
+                        ui.post { updateStatusLine() }
                         scheduleReconnect("연결이 끊겼어요. 다시 연결하는 중…")
                     }
                 }
@@ -219,6 +379,7 @@ class MainActivity : Activity() {
         player = mp
         playing = false
         showStatus("연결 중… ${prefs.host}")
+        updateStatusLine()
         mp.play()
 
         // 10초 안에 영상이 안 나오면 다시 시도
@@ -290,10 +451,20 @@ class MainActivity : Activity() {
     /** 녹화 중이면 빨간 버튼이 천천히 깜빡임 */
     private fun updateRecLabel() {
         val recording = recStatus?.optBoolean("recording") == true
-        btnRec.setColorFilter(if (recording) 0xFFFF3B30.toInt() else 0xFFFFFFFF.toInt())
-        btnRec.contentDescription = if (recording) "녹화 중" else "녹화"
+        val mode = recStatus?.optString("mode") ?: ""
+        btnRec.setBackgroundResource(if (recording) R.drawable.btn_overlay_on else R.drawable.btn_overlay)
+        btnRec.text = if (recording) "녹화 중" else "녹화"
+        actRec.text = when {
+            mode == "sd" && recording -> "SD 녹화 중"
+            mode == "sd" -> "SD 녹화"
+            recording -> "녹화 멈추기"
+            else -> "수동 녹화"
+        }
+        actRec.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
+            if (recording) 0xFFFF3B30.toInt() else 0xFFE6ECF3.toInt())
+        updateStatusLine()
         if (recording && recBlink == null) {
-            recBlink = android.animation.ObjectAnimator.ofFloat(btnRec, "alpha", 1f, 0.35f).apply {
+            recBlink = android.animation.ObjectAnimator.ofFloat(actRec, "alpha", 1f, 0.45f).apply {
                 duration = 800
                 repeatMode = android.animation.ValueAnimator.REVERSE
                 repeatCount = android.animation.ValueAnimator.INFINITE
@@ -302,7 +473,7 @@ class MainActivity : Activity() {
         } else if (!recording) {
             recBlink?.cancel()
             recBlink = null
-            btnRec.alpha = 1f
+            actRec.alpha = 1f
         }
     }
 
@@ -395,39 +566,35 @@ class MainActivity : Activity() {
     }
 
     private fun updateSoundLabel() {
-        btnSound.setImageResource(if (prefs.soundOn) R.drawable.ic_volume_up else R.drawable.ic_volume_off)
+        btnSound.setCompoundDrawablesRelative(
+            getDrawable(if (prefs.soundOn) R.drawable.ic_volume_up else R.drawable.ic_volume_off), null, null, null)
+        sizeIcons(btnSound, 15)
+        btnSound.text = if (prefs.soundOn) "오디오" else "음소거"
     }
 
     private fun updateStreamLabel() {
-        btnStream.text = if (prefs.useMain) "고화질" else "저지연"
+        btnStream.text = if (prefs.useMain) "FHD 1080p" else "저지연"
+        if (::statusLine.isInitialized) updateStatusLine()
     }
 
     // ───────────────────────── 조종 (PTZ) ─────────────────────────
 
-    /** 짧게 누르면 1번, 꾹 누르고 있으면 계속 이동 */
-    @SuppressLint("ClickableViewAccessibility")
-    private fun bindPtz(button: View, dir: String) {
-        val repeat = object : Runnable {
-            override fun run() {
-                sendPtz(dir)
-                ui.postDelayed(this, REPEAT_MS)
-            }
+    /** 지금 누르고 있는 방향. 처음 1번 보내고, 계속 누르고 있으면 반복 */
+    private var ptzDir: String? = null
+    private val ptzRepeat = object : Runnable {
+        override fun run() {
+            val d = ptzDir ?: return
+            sendPtz(d)
+            ui.postDelayed(this, REPEAT_MS)
         }
-        button.setOnTouchListener { v, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    v.isPressed = true
-                    sendPtz(dir)
-                    ui.postDelayed(repeat, HOLD_DELAY_MS)
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.isPressed = false
-                    ui.removeCallbacks(repeat)
-                    if (e.actionMasked == MotionEvent.ACTION_UP) v.performClick()
-                }
-            }
-            true
-        }
+    }
+
+    private fun ptzHold(dir: String?) {
+        ui.removeCallbacks(ptzRepeat)
+        ptzDir = dir
+        if (dir == null) return
+        sendPtz(dir)
+        ui.postDelayed(ptzRepeat, HOLD_DELAY_MS)
     }
 
     private fun sendPtz(dir: String) {
@@ -457,7 +624,8 @@ class MainActivity : Activity() {
 
     // ───────────────────────── 스크린샷 ─────────────────────────
 
-    private fun takeScreenshot() {
+    /** 스냅샷: 사진첩에 저장. share = true 면 저장 뒤 공유 창 열기 */
+    private fun takeScreenshot(share: Boolean) {
         val tv = findTextureView(videoLayout)
         val bmp = tv?.bitmap
         if (!playing || bmp == null) {
@@ -465,8 +633,19 @@ class MainActivity : Activity() {
             return
         }
         Thread {
-            val ok = saveToGallery(bmp)
-            ui.post { toast(if (ok) "사진첩(Pictures/HomeCam)에 저장했어요" else "저장 실패") }
+            val uri = saveToGallery(bmp)
+            ui.post {
+                when {
+                    uri == null -> toast("저장 실패")
+                    share -> startActivity(android.content.Intent.createChooser(
+                        android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "image/jpeg"
+                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }, "스냅샷 공유"))
+                    else -> toast("사진첩(Pictures/HomeCam)에 저장했어요")
+                }
+            }
         }.start()
     }
 
@@ -478,7 +657,7 @@ class MainActivity : Activity() {
         return null
     }
 
-    private fun saveToGallery(bmp: Bitmap): Boolean = try {
+    private fun saveToGallery(bmp: Bitmap): Uri? = try {
         val name = "HomeCam_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
@@ -486,11 +665,11 @@ class MainActivity : Activity() {
             put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/HomeCam")
         }
         val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-        uri != null && contentResolver.openOutputStream(uri)!!.use {
-            bmp.compress(Bitmap.CompressFormat.JPEG, 92, it)
-        }
+        if (uri != null && contentResolver.openOutputStream(uri)!!.use {
+                bmp.compress(Bitmap.CompressFormat.JPEG, 92, it)
+            }) uri else null
     } catch (e: Exception) {
-        false
+        null
     }
 
     // ───────────────────────── 설정 ─────────────────────────
@@ -509,6 +688,9 @@ class MainActivity : Activity() {
                 else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
                 box.addView(this)
             }
+        }
+        val name = field("카메라 이름 (맨 위 제목)", prefs.camName, false).apply {
+            inputType = InputType.TYPE_CLASS_TEXT
         }
         val host = field("카메라 IP", prefs.host, false)
         val rtsp = field("RTSP 포트 (영상)", prefs.rtspPort.toString(), true)
@@ -564,6 +746,8 @@ class MainActivity : Activity() {
             .setTitle("설정  (${BuildConfig.VERSION_NAME})")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("저장") { _, _ ->
+                prefs.camName = name.text.toString().ifBlank { prefs.camName }
+                findViewById<TextView>(R.id.title).text = "🏠 ${prefs.camName}"
                 prefs.host = host.text.toString().ifBlank { prefs.host }
                 rtsp.text.toString().toIntOrNull()?.let { prefs.rtspPort = it }
                 ptz.text.toString().toIntOrNull()?.let { prefs.ptzPort = it }

@@ -1,0 +1,132 @@
+package com.homecam.viewer
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.util.AttributeSet
+import android.view.MotionEvent
+import android.view.View
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.min
+
+/** 둥근 방향 조이스틱. 손잡이를 끌거나 화살표 쪽을 누르면 그 방향을 알려줌 (떼면 null) */
+class JoystickView @JvmOverloads constructor(
+    context: Context, attrs: AttributeSet? = null,
+) : View(context, attrs) {
+
+    var onDirection: ((String?) -> Unit)? = null
+
+    private val density = resources.displayMetrics.density
+    private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
+        color = 0x55FFFFFF
+    }
+    private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xDDFFFFFF.toInt() }
+    private val arrowActive = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B9BFF.toInt() }
+    private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val knobRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * density
+        color = 0x66FFFFFF
+    }
+
+    private var cx = 0f
+    private var cy = 0f
+    private var radius = 0f
+    private var knobR = 0f
+    private var knobX = 0f
+    private var knobY = 0f
+    private var dir: String? = null
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        cx = w / 2f
+        cy = h / 2f
+        radius = min(w, h) / 2f - rimPaint.strokeWidth
+        knobR = radius * 0.34f
+        knobX = cx
+        knobY = cy
+        basePaint.shader = RadialGradient(
+            cx, cy - radius * 0.3f, radius * 1.3f,
+            intArrayOf(0xFF3A4A5E.toInt(), 0xFF1B2532.toInt()), null, Shader.TileMode.CLAMP,
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawCircle(cx, cy, radius, basePaint)
+        canvas.drawCircle(cx, cy, radius, rimPaint)
+        val a = radius * 0.11f
+        val d = radius * 0.72f
+        drawArrow(canvas, cx, cy - d, 0f, -1f, a, dir == "up")
+        drawArrow(canvas, cx, cy + d, 0f, 1f, a, dir == "down")
+        drawArrow(canvas, cx - d, cy, -1f, 0f, a, dir == "left")
+        drawArrow(canvas, cx + d, cy, 1f, 0f, a, dir == "right")
+        knobPaint.shader = RadialGradient(
+            knobX - knobR * 0.3f, knobY - knobR * 0.4f, knobR * 1.4f,
+            intArrayOf(0xFF8A97A8.toInt(), 0xFF46546A.toInt()), null, Shader.TileMode.CLAMP,
+        )
+        canvas.drawCircle(knobX, knobY, knobR, knobPaint)
+        canvas.drawCircle(knobX, knobY, knobR, knobRim)
+    }
+
+    private fun drawArrow(c: Canvas, x: Float, y: Float, dx: Float, dy: Float, s: Float, on: Boolean) {
+        // 삼각형: 꼭짓점이 (dx,dy) 방향
+        val p = Path()
+        p.moveTo(x + dx * s, y + dy * s)
+        p.lineTo(x - dx * s * 0.6f - dy * s, y - dy * s * 0.6f + dx * s)
+        p.lineTo(x - dx * s * 0.6f + dy * s, y - dy * s * 0.6f - dx * s)
+        p.close()
+        c.drawPath(p, if (on) arrowActive else arrowPaint)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                var dx = e.x - cx
+                var dy = e.y - cy
+                val dist = hypot(dx, dy)
+                val max = radius - knobR
+                if (dist > max) {
+                    dx = dx / dist * max
+                    dy = dy / dist * max
+                }
+                knobX = cx + dx
+                knobY = cy + dy
+                val newDir = if (dist < radius * 0.25f) null
+                else if (abs(dx) > abs(dy)) (if (dx < 0) "left" else "right")
+                else (if (dy < 0) "up" else "down")
+                setDir(newDir)
+                invalidate()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                knobX = cx
+                knobY = cy
+                setDir(null)
+                invalidate()
+                if (e.actionMasked == MotionEvent.ACTION_UP) performClick()
+            }
+        }
+        return true
+    }
+
+    override fun performClick(): Boolean = super.performClick()
+
+    private fun setDir(d: String?) {
+        if (d == dir) return
+        dir = d
+        onDirection?.invoke(d)
+    }
+
+    init {
+        setBackgroundColor(Color.TRANSPARENT)
+    }
+}

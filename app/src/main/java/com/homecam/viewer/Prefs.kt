@@ -10,6 +10,11 @@ class Prefs(context: Context) {
         get() = sp.getString("host", "192.168.50.37")!!
         set(v) = sp.edit().putString("host", v.trim()).apply()
 
+    /** 화면 맨 위에 보이는 카메라 이름 */
+    var camName: String
+        get() = sp.getString("camName", "우리집 거실")!!
+        set(v) = sp.edit().putString("camName", v.trim()).apply()
+
     var rtspPort: Int
         get() = sp.getInt("rtspPort", 8554)
         set(v) = sp.edit().putInt("rtspPort", v).apply()

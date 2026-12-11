@@ -1,147 +1,291 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- 세로: 제목 / 상태 / 영상 / 조이스틱 / 버튼 / 아래 탭.  가로(전체화면): 영상만 + 작은 조이스틱 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#000000">
+    android:background="#0E1621"
+    android:orientation="vertical">
 
-    <!-- 라이브 영상 -->
-    <org.videolan.libvlc.util.VLCVideoLayout
-        android:id="@+id/videoLayout"
+    <!-- 제목 줄 -->
+    <FrameLayout
+        android:id="@+id/header"
         android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_height="56dp">
 
-    <!-- 연결 상태 -->
+        <TextView
+            android:id="@+id/title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:text="🏠 홈캠"
+            android:textColor="#F2F5F9"
+            android:textSize="19sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/btnShare"
+            style="@style/IconButton"
+            android:layout_gravity="center_vertical|end"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="스냅샷 공유"
+            android:src="@drawable/ic_share" />
+    </FrameLayout>
+
+    <!-- 상태 줄 -->
     <TextView
-        android:id="@+id/status"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center"
-        android:background="#88000000"
-        android:padding="10dp"
-        android:textColor="#FFFFFF"
-        android:textSize="15sp" />
+        android:id="@+id/statusLine"
+        android:layout_width="match_parent"
+        android:layout_height="34dp"
+        android:background="@drawable/bg_divider"
+        android:gravity="center"
+        android:text="연결 중…"
+        android:textColor="#AAB6C5"
+        android:textSize="13sp" />
 
-    <!-- 지연 측정용 폰 시계 (영상 속 카메라 시각과 비교) -->
-    <TextView
-        android:id="@+id/clock"
-        android:layout_width="wrap_content"
+    <!-- 영상 -->
+    <FrameLayout
+        android:id="@+id/videoCard"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="top|start"
-        android:layout_margin="16dp"
-        android:background="#AA000000"
-        android:fontFamily="monospace"
-        android:paddingStart="10dp"
-        android:paddingTop="4dp"
-        android:paddingEnd="10dp"
-        android:paddingBottom="4dp"
-        android:textColor="#00FF66"
-        android:textSize="26sp"
-        android:textStyle="bold"
-        android:visibility="gone" />
+        android:layout_marginStart="14dp"
+        android:layout_marginTop="14dp"
+        android:layout_marginEnd="14dp"
+        android:background="@drawable/bg_video_card">
 
-    <!-- 상단 바: 녹화 / 다시보기 | 화질 / 소리 / 시계 / 스크린샷 / 설정 -->
-    <HorizontalScrollView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top|end"
-        android:layout_margin="14dp"
-        android:scrollbars="none">
+        <com.homecam.viewer.ZoomVideoFrame
+            android:id="@+id/zoomFrame"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
 
+            <org.videolan.libvlc.util.VLCVideoLayout
+                android:id="@+id/videoLayout"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+        </com.homecam.viewer.ZoomVideoFrame>
+
+        <!-- 연결 상태 (영상 가운데) -->
+        <TextView
+            android:id="@+id/status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:background="#88000000"
+            android:padding="10dp"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp" />
+
+        <!-- 지연 측정용 폰 시계 (LIVE 길게 누르면) -->
+        <TextView
+            android:id="@+id/clock"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|start"
+            android:layout_margin="10dp"
+            android:background="#AA000000"
+            android:fontFamily="monospace"
+            android:paddingStart="8dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="2dp"
+            android:textColor="#00FF66"
+            android:textSize="20sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <!-- 위쪽: LIVE 표시 / 화질 · 오디오 · 녹화 · 전체화면 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="8dp">
+
+            <TextView
+                android:id="@+id/livePill"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:background="@drawable/bg_live_pill"
+                android:gravity="center"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="● LIVE"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/btnStream"
+                style="@style/OverlayChip"
+                android:text="FHD 1080p" />
+
+            <TextView
+                android:id="@+id/btnSound"
+                style="@style/OverlayChip"
+                android:drawableStart="@drawable/ic_volume_up"
+                android:text="오디오" />
+
+            <TextView
+                android:id="@+id/btnRec"
+                style="@style/OverlayChip"
+                android:drawableStart="@drawable/ic_videocam"
+                android:text="녹화" />
+
+            <ImageButton
+                android:id="@+id/btnFull"
+                style="@style/OverlayIcon"
+                android:contentDescription="전체화면"
+                android:src="@drawable/ic_fullscreen" />
+        </LinearLayout>
+
+        <!-- 확대 표시 (누르면 원래대로) -->
+        <TextView
+            android:id="@+id/zoomChip"
+            style="@style/OverlayChip"
+            android:layout_gravity="bottom|start"
+            android:layout_margin="10dp"
+            android:text="2.0× ✕"
+            android:visibility="gone" />
+
+        <!-- 전체화면용 작은 조이스틱 -->
+        <com.homecam.viewer.JoystickView
+            android:id="@+id/miniJoystick"
+            android:layout_width="130dp"
+            android:layout_height="130dp"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="24dp"
+            android:alpha="0.75"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- 조종 + 기능 버튼 -->
+    <ScrollView
+        android:id="@+id/controls"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="14dp"
+            android:paddingTop="12dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="12dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="카메라 방향 제어"
+                android:textColor="#AAB6C5"
+                android:textSize="14sp" />
+
+            <com.homecam.viewer.JoystickView
+                android:id="@+id/joystick"
+                android:layout_width="148dp"
+                android:layout_height="148dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="2dp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center"
+                android:text="영상을 끌어도 돌아가요 · 두 손가락이나 두 번 탭으로 확대"
+                android:textColor="#66778A"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/actTalk"
+                    style="@style/ActionButton"
+                    android:drawableStart="@drawable/ic_mic"
+                    android:text="양방향 대화" />
+
+                <TextView
+                    android:id="@+id/actShot"
+                    style="@style/ActionButton"
+                    android:layout_marginStart="8dp"
+                    android:drawableStart="@drawable/ic_photo"
+                    android:text="스냅샷" />
+
+                <TextView
+                    android:id="@+id/actRec"
+                    style="@style/ActionButton"
+                    android:layout_marginStart="8dp"
+                    android:drawableStart="@drawable/ic_rec"
+                    android:text="수동 녹화" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/actSiren"
+                    style="@style/ActionButton"
+                    android:drawableStart="@drawable/ic_siren"
+                    android:text="경보 사이렌" />
+
+                <TextView
+                    android:id="@+id/actLight"
+                    style="@style/ActionButton"
+                    android:layout_marginStart="8dp"
+                    android:drawableStart="@drawable/ic_lightbulb"
+                    android:text="조명/야간" />
+
+                <TextView
+                    android:id="@+id/actPreset"
+                    style="@style/ActionButton"
+                    android:layout_marginStart="8dp"
+                    android:drawableStart="@drawable/ic_place"
+                    android:text="프리셋 위치" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- 아래 탭 -->
     <LinearLayout
-        android:id="@+id/topBar"
-        android:layout_width="wrap_content"
-        android:layout_height="52dp"
-        android:background="@drawable/bg_topbar"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp">
+        android:id="@+id/navBar"
+        android:layout_width="match_parent"
+        android:layout_height="62dp"
+        android:background="@drawable/bg_navbar"
+        android:orientation="horizontal">
 
-        <ImageButton
-            android:id="@+id/btnRec"
-            style="@style/IconButton"
-            android:contentDescription="녹화"
-            android:src="@drawable/ic_rec" />
+        <TextView
+            android:id="@+id/navLive"
+            style="@style/NavItem"
+            android:drawableTop="@drawable/ic_videocam"
+            android:drawableTint="#5B9BFF"
+            android:text="실시간"
+            android:textColor="#5B9BFF" />
 
-        <ImageButton
-            android:id="@+id/btnPlayback"
-            style="@style/IconButton"
-            android:contentDescription="다시보기"
-            android:src="@drawable/ic_library" />
+        <TextView
+            android:id="@+id/navPlayback"
+            style="@style/NavItem"
+            android:drawableTop="@drawable/ic_folder"
+            android:text="녹화영상" />
 
-        <View
-            android:layout_width="1dp"
-            android:layout_height="24dp"
-            android:layout_marginStart="4dp"
-            android:layout_marginEnd="2dp"
-            android:background="#55FFFFFF" />
-
-        <Button
-            android:id="@+id/btnStream"
-            style="@style/ChipButton"
-            android:text="저지연" />
-
-        <ImageButton
-            android:id="@+id/btnSound"
-            style="@style/IconButton"
-            android:contentDescription="소리"
-            android:src="@drawable/ic_volume_up" />
-
-        <ImageButton
-            android:id="@+id/btnClock"
-            style="@style/IconButton"
-            android:contentDescription="지연 측정 시계"
-            android:src="@drawable/ic_schedule" />
-
-        <ImageButton
-            android:id="@+id/btnShot"
-            style="@style/IconButton"
-            android:contentDescription="스크린샷"
-            android:src="@drawable/ic_photo" />
-
-        <ImageButton
-            android:id="@+id/btnSettings"
-            style="@style/IconButton"
-            android:contentDescription="설정"
-            android:src="@drawable/ic_settings" />
+        <TextView
+            android:id="@+id/navSettings"
+            style="@style/NavItem"
+            android:drawableTop="@drawable/ic_settings"
+            android:text="설정" />
     </LinearLayout>
-    </HorizontalScrollView>
-
-    <!-- 방향 버튼 (꾹 누르면 계속 이동) -->
-    <RelativeLayout
-        android:id="@+id/dpad"
-        android:layout_width="204dp"
-        android:layout_height="204dp"
-        android:layout_gravity="bottom|end"
-        android:layout_margin="20dp">
-
-        <Button
-            android:id="@+id/btnUp"
-            style="@style/DirButton"
-            android:layout_alignParentTop="true"
-            android:layout_centerHorizontal="true"
-            android:text="▲" />
-
-        <Button
-            android:id="@+id/btnDown"
-            style="@style/DirButton"
-            android:layout_alignParentBottom="true"
-            android:layout_centerHorizontal="true"
-            android:text="▼" />
-
-        <Button
-            android:id="@+id/btnLeft"
-            style="@style/DirButton"
-            android:layout_alignParentStart="true"
-            android:layout_centerVertical="true"
-            android:text="◀" />
-
-        <Button
-            android:id="@+id/btnRight"
-            style="@style/DirButton"
-            android:layout_alignParentEnd="true"
-            android:layout_centerVertical="true"
-            android:text="▶" />
-    </RelativeLayout>
-</FrameLayout>
+</LinearLayout>
