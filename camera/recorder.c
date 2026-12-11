@@ -187,6 +187,8 @@ static struct {
     struct vsample *vs; int nvs, cvs;
     struct asample *as; int nas, cas;
     uint64_t a_next;              /* decode time (8 kHz) of the next audio sample */
+    long mvhd_dur_at, mehd_dur_at; /* file offsets patched with the duration on close */
+    uint64_t last_us;             /* end of the last written fragment */
     int a_started;
 } W;
 
@@ -201,6 +203,7 @@ static void write_init(void)
     for (int i = 0; i < 9; i++) u32(&b, mx[i]);
     zeros(&b, 24); u32(&b, REC_AUDIO ? 3 : 2);
     box_close(&b, mvhd);
+    W.mvhd_dur_at = mvhd + 24;
 
     for (int tr = 1; tr <= 1 + REC_AUDIO; tr++) {
         int video = tr == 1;
@@ -251,6 +254,7 @@ static void write_init(void)
         box_close(&b, stbl); box_close(&b, minf); box_close(&b, mdia); box_close(&b, trak);
     }
     int mvex = box_open(&b, "mvex");
+    int mehd = fbox_open(&b, "mehd", 0, 0); W.mehd_dur_at = b.n; u32(&b, 0); box_close(&b, mehd);
     for (int tr = 1; tr <= 1 + REC_AUDIO; tr++) {
         int trex = fbox_open(&b, "trex", 0, 0);
         u32(&b, tr); u32(&b, 1); u32(&b, 0); u32(&b, 0); u32(&b, 0);
@@ -284,6 +288,7 @@ static void flush_fragment(uint64_t next_us)
         u32(&b, d); u32(&b, W.vs[i].size); u32(&b, W.vs[i].key ? 0x02000000 : 0x01010000);
     }
     box_close(&b, trun); box_close(&b, traf);
+    if (next_us > W.t0) W.last_us = next_us;
     /* audio */
     if (W.nas) {
         traf = box_open(&b, "traf");
@@ -310,6 +315,13 @@ static void flush_fragment(uint64_t next_us)
 static void close_file(void)
 {
     if (!W.fp) return;
+    /* fill in the duration (ms) so players that want it up front can open the file */
+    if (W.last_us > W.t0) {
+        uint32_t ms = (uint32_t)((W.last_us - W.t0) / 1000);
+        uint8_t be[4] = { ms >> 24, ms >> 16, ms >> 8, ms };
+        fseek(W.fp, W.mvhd_dur_at, SEEK_SET); fwrite(be, 1, 4, W.fp);
+        fseek(W.fp, W.mehd_dur_at, SEEK_SET); fwrite(be, 1, 4, W.fp);
+    }
     fsync(fileno(W.fp));
     fclose(W.fp);
     W.fp = NULL;
@@ -331,6 +343,7 @@ static int open_file(time_t now)
     W.frag_seq = 0;
     W.a_next = 0;
     W.a_started = 0;
+    W.last_us = 0;
     write_init();
     LOG("recorder: writing %s (%dx%d)", W.path, W.cfg.w, W.cfg.h);
     return 0;
