@@ -60,6 +60,8 @@ enum { REC_OFF, REC_SD, REC_HA };
 
 /* set by the main loop: an ffmpeg client (Home Assistant) is playing the stream */
 static volatile int g_ha_streaming;
+/* set by the main loop: /tmp/cam_sleep exists (camera parked, no recording) */
+static volatile int g_cam_sleep;
 enum { ITEM_VIDEO = 1, ITEM_AUDIO = 2 };
 
 struct item { uint32_t len; uint8_t type, key; uint16_t pad; uint64_t us; };
@@ -588,7 +590,8 @@ static void *rec_thread(void *arg)
             if (!mounted && mode == REC_SD) mounted = try_mount();
             struct tm tm;
             localtime_r(&now, &tm);
-            int want = mode == REC_SD && mounted && tm.tm_year + 1900 >= 2024;   /* wait for a real clock */
+            int want = mode == REC_SD && mounted && tm.tm_year + 1900 >= 2024   /* wait for a real clock */
+                       && !g_cam_sleep;                                        /* paused while asleep */
             if (want) make_room();
             pthread_mutex_lock(&R.lk);
             R.active = want;

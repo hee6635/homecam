@@ -1,0 +1,28 @@
+#!/bin/sh
+# camidle.sh: when nobody watches (camrtsp writes the number of viewers to /tmp/viewers; Home
+# Assistant does not count) for idle_delay seconds, turn back to the home position or go to
+# sleep (idle_mode in cam.conf). Someone starts watching again -> wake up.
+# Started by ptz_autostart.sh; one copy only.
+CTL=/mnt/data/bin/camctl.sh
+last_seen=$(cut -d. -f1 /proc/uptime)
+acted=0
+while :; do
+    sleep 3
+    idle_mode=none; idle_delay=120
+    [ -f /mnt/data/etc/cam.conf ] && . /mnt/data/etc/cam.conf
+    now=$(cut -d. -f1 /proc/uptime)
+    vw=0; [ -f /tmp/viewers ] && read vw < /tmp/viewers
+    if [ "${vw:-0}" -gt 0 ]; then
+        last_seen=$now
+        acted=0
+        [ -f /tmp/cam_sleep ] && $CTL wake
+        continue
+    fi
+    [ $acted -eq 1 ] && continue
+    [ $((now - last_seen)) -lt "${idle_delay:-120}" ] && continue
+    acted=1
+    case "$idle_mode" in
+        home)  $CTL home ;;
+        sleep) $CTL sleep ;;
+    esac
+done

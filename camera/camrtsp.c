@@ -541,7 +541,7 @@ static void handle_request(struct client *c, char *req)
     header_value(req, "CSeq", cseq, sizeof cseq);
     c->last_seen = time(NULL);
     if (header_value(req, "User-Agent", tmp, sizeof tmp) && !strncmp(tmp, "Lavf", 4)) c->ffmpeg = 1;
-    if (c->ffmpeg && time(NULL) < g_block_until) {          /* HA recording was stopped from the app */
+    if (c->ffmpeg && (time(NULL) < g_block_until || g_cam_sleep)) {          /* HA recording was stopped from the app */
         reply(c, cseq, "503 Service Unavailable", NULL, NULL);
         c->closing = 1;
         return;
@@ -776,13 +776,30 @@ int main(int argc, char **argv)
                     unlink("/tmp/rec_block");
                     kick = 1;
                 }
+                g_cam_sleep = access("/tmp/cam_sleep", F_OK) == 0;
             }
-            int ha = 0;
+            /* sleep mode (camctl.sh sleep creates /tmp/cam_sleep): Home Assistant is kept off too */
+            static int was_asleep;
+            int asleep = g_cam_sleep;
+            if (asleep && !was_asleep) kick = 1;
+            was_asleep = asleep;
+            int ha = 0, viewers = 0;
             for (int i = 0; i < MAX_CLIENTS && kick; i++)
                 if (g_clients[i].used && g_clients[i].ffmpeg) { g_clients[i].dead = 1; LOG("rec: stop, dropping ffmpeg client %d", i); }
-            for (int i = 0; i < MAX_CLIENTS; i++)
-                if (g_clients[i].used && !g_clients[i].dead && g_clients[i].playing && g_clients[i].ffmpeg) ha = 1;
+            for (int i = 0; i < MAX_CLIENTS; i++) {
+                if (!g_clients[i].used || g_clients[i].dead || !g_clients[i].playing) continue;
+                if (g_clients[i].ffmpeg) ha = 1; else viewers++;
+            }
             g_ha_streaming = ha;
+            /* people watching (the app, VLC; not Home Assistant), for camidle.sh */
+            static int last_viewers = -1;
+            static time_t last_viewers_write;
+            if (viewers != last_viewers || now - last_viewers_write >= 5) {
+                FILE *vf = fopen("/tmp/viewers.tmp", "w");
+                if (vf) { fprintf(vf, "%d\n", viewers); fclose(vf); rename("/tmp/viewers.tmp", "/tmp/viewers"); }
+                last_viewers = viewers;
+                last_viewers_write = now;
+            }
         }
         /* fetch_av gone (restarted / crashed)? exit so the watchdog restarts us */
         int stale = 1;
