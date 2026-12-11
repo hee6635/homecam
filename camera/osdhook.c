@@ -94,7 +94,8 @@ static void save_buf(const char *tag, u32 addr, size_t n)
             extra_##name(a, calls);                                             \
         }                                                                       \
         pthread_mutex_unlock(&g_lk);                                            \
-        int r = real ? real(a0, a1, a2, a3, a4, a5, a6, a7) : -1;               \
+        tweak_##name(a);                                                        \
+        int r = real ? real(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]) : -1; \
         if (verbose) {                                                          \
             pthread_mutex_lock(&g_lk);                                          \
             logf_("  -> %d\n", r);                                              \
@@ -117,6 +118,31 @@ static void extra_yuv(u32 *a, int calls)
     if (a[3] > 0 && a[3] < 0x40000 && a[2] > 0x10000) save_buf(tag, a[2], a[3]);
     if (a[2] > 0 && a[2] < 0x40000 && a[1] > 0x10000) save_buf(tag, a[1], a[2]);
 }
+
+/* Experiment: rect colour 0x80 instead of 0xff; main time widget gets test bands */
+static void tweak_none(u32 *a) { (void)a; }
+static void tweak_rect(u32 *a)
+{
+    static unsigned char col[4];
+    unsigned char *p = (unsigned char *)(uintptr_t)a[3];
+    memcpy(col, p, 4);
+    col[0] = 0x80;
+    a[3] = (u32)(uintptr_t)col;
+}
+static void tweak_upd(u32 *a)
+{
+    if (a[4] != 420 || a[5] != 48) return;
+    unsigned char *y = (unsigned char *)(uintptr_t)a[1];
+    for (int r = 0; r < 48; r++)
+        for (int x = 0; x < 300; x++)
+            y[r * 420 + x] = x < 100 ? 0x00 : x < 200 ? 0x10 : 0x80;
+}
+#define tweak_MI_OSD_CreateYuvWidget     tweak_none
+#define tweak_MI_OSD_UpdateYuvWidget     tweak_upd
+#define tweak_MI_OSD_CreateRectWidgetEx  tweak_rect
+#define tweak_MI_OSD_UpdateRectWidget    tweak_none
+#define tweak_MI_OSD_SetWidgetVisible    tweak_none
+#define tweak_MI_OSD_DestroyWidget       tweak_none
 
 #define extra_MI_OSD_CreateYuvWidget     extra_yuv
 #define extra_MI_OSD_UpdateYuvWidget     extra_yuv
