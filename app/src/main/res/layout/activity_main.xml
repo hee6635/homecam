@@ -41,13 +41,28 @@
         android:visibility="gone" />
 
     <!-- 상단 버튼: 화질 전환 / 시계 / 스크린샷 / 설정 -->
-    <LinearLayout
-        android:id="@+id/topBar"
+    <HorizontalScrollView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|end"
         android:layout_margin="16dp"
+        android:scrollbars="none">
+
+    <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
         android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btnRec"
+            style="@style/PillButton"
+            android:text="⏺ 녹화" />
+
+        <Button
+            android:id="@+id/btnPlayback"
+            style="@style/PillButton"
+            android:text="▶ 다시보기" />
 
         <Button
             android:id="@+id/btnStream"
@@ -74,6 +89,7 @@
             style="@style/PillButton"
             android:text="⚙" />
     </LinearLayout>
+    </HorizontalScrollView>
 
     <!-- 방향 버튼 (꾹 누르면 계속 이동) -->
     <RelativeLayout

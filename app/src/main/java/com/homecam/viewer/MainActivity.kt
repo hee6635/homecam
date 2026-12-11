@@ -52,6 +52,9 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var btnStream: Button
     private lateinit var btnSound: Button
+    private lateinit var btnRec: Button
+    /** 카메라 rec.cgi 마지막 상태 (null = 아직 모름) */
+    private var recStatus: JSONObject? = null
     private lateinit var clock: TextView
     private val clockFmt = SimpleDateFormat("HH:mm:ss.SS", Locale.US)
 
@@ -105,6 +108,11 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btnClock).setOnClickListener { toggleClock() }
         findViewById<Button>(R.id.btnShot).setOnClickListener { takeScreenshot() }
         findViewById<Button>(R.id.btnSettings).setOnClickListener { showSettings() }
+        btnRec = findViewById(R.id.btnRec)
+        btnRec.setOnClickListener { toggleRecording() }
+        findViewById<Button>(R.id.btnPlayback).setOnClickListener {
+            startActivity(android.content.Intent(this, PlaybackActivity::class.java))
+        }
 
         updateStreamLabel()
 
@@ -148,11 +156,13 @@ class MainActivity : Activity() {
         active = true
         if (clock.visibility == View.VISIBLE) ui.post(clockTick)
         startPlayback()
+        ui.post(recPoll)
     }
 
     override fun onStop() {
         active = false
         ui.removeCallbacks(clockTick)
+        ui.removeCallbacks(recPoll)
         stopPlayback()
         super.onStop()
     }
@@ -244,6 +254,62 @@ class MainActivity : Activity() {
         showStatus(msg)
         ui.removeCallbacks(reconnect)
         ui.postDelayed(reconnect, 2_000)
+    }
+
+    // ───────────────────────── 녹화 버튼 ─────────────────────────
+
+    /** 화면이 켜져 있는 동안 5초마다 카메라 녹화 상태를 읽어 버튼에 표시 */
+    private val recPoll = object : Runnable {
+        override fun run() {
+            if (!active) return
+            fetchRecStatus()
+            ui.postDelayed(this, 5_000)
+        }
+    }
+
+    private fun fetchRecStatus(query: String = "", then: ((JSONObject?) -> Unit)? = null) {
+        http.newCall(Request.Builder().url(prefs.recUrl(query)).build()).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                ui.post { then?.invoke(null) }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val st = response.use { r -> runCatching { JSONObject(r.body!!.string()) }.getOrNull() }
+                ui.post {
+                    if (st != null) { recStatus = st; updateRecLabel() }
+                    then?.invoke(st)
+                }
+            }
+        })
+    }
+
+    private fun updateRecLabel() {
+        val st = recStatus
+        val recording = st?.optBoolean("recording") == true
+        btnRec.text = if (recording) "● 녹화 중" else "⏺ 녹화"
+        btnRec.setTextColor(if (recording) 0xFFFF4040.toInt() else 0xFFFFFFFF.toInt())
+    }
+
+    private fun toggleRecording() {
+        val st = recStatus ?: run { toast("카메라 녹화 상태를 아직 못 읽었어요"); fetchRecStatus(); return }
+        when (st.optString("mode")) {
+            "sd" -> AlertDialog.Builder(this)
+                .setMessage("SD카드 녹화를 끌까요?")
+                .setPositiveButton("끄기") { _, _ ->
+                    fetchRecStatus("mode=off") { toast(if (it != null) "녹화를 껐어요" else "카메라에 못 보냈어요") }
+                }
+                .setNegativeButton("취소", null)
+                .show()
+            "ha" -> toast("지금은 홈어시스턴트가 녹화해요 (설정에서 바꿀 수 있어요)")
+            else -> {
+                if (!st.optBoolean("sd")) {
+                    toast("카메라에 SD카드가 없어요 (FAT32 카드를 꽂아 주세요)")
+                    return
+                }
+                fetchRecStatus("mode=sd") {
+                    toast(if (it != null) "SD카드 녹화 시작 (몇 초 뒤 빨간불)" else "카메라에 못 보냈어요")
+                }
+            }
+        }
     }
 
     private fun updateSoundLabel() {
