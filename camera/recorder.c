@@ -29,7 +29,21 @@
 #define FRAME_MAX     (512 * 1024)
 static int SEG_SECONDS = 300;        /* env REC_SEG_SECONDS overrides (testing) */
 static int REC_AUDIO = 1;            /* env REC_NO_AUDIO=1 records video only */
-static int REC_PCM = 1;              /* store sound as 16-bit PCM (sowt), env REC_ALAW=1 keeps A-law */
+static int REC_PCM = 1;              /* store sound as FLAC (16-bit, verbatim), env REC_ALAW=1 keeps A-law */
+
+/* FLAC CRCs */
+static uint8_t crc8(const uint8_t *p, int n)
+{
+    uint8_t c = 0;
+    while (n--) { c ^= *p++; for (int i = 0; i < 8; i++) c = c & 0x80 ? (uint8_t)(c << 1 ^ 0x07) : (uint8_t)(c << 1); }
+    return c;
+}
+static uint16_t crc16(const uint8_t *p, int n)
+{
+    uint16_t c = 0;
+    while (n--) { c ^= (uint16_t)(*p++) << 8; for (int i = 0; i < 8; i++) c = c & 0x8000 ? (uint16_t)(c << 1 ^ 0x8005) : (uint16_t)(c << 1); }
+    return c;
+}
 
 static int16_t alaw_to_s16(uint8_t a)
 {
@@ -181,7 +195,7 @@ static int parse_sps(const uint8_t *sps, int len, struct hevc_cfg *cfg)
 /* ───────────── writer state ───────────── */
 
 struct vsample { uint32_t off, size; uint64_t us; int key; };
-struct asample { uint32_t off, size; uint64_t us; };
+struct asample { uint32_t off, size, dur; uint64_t us; };
 
 static struct {
     FILE *fp;
@@ -253,8 +267,17 @@ static void write_init(void)
             box_close(&b, hvcc);
             box_close(&b, hvc1);
         } else {
-            int ase = box_open(&b, REC_PCM ? "sowt" : "alaw");
+            int ase = box_open(&b, REC_PCM ? "fLaC" : "alaw");
             zeros(&b, 6); u16(&b, 1); zeros(&b, 8); u16(&b, 1); u16(&b, 16); u16(&b, 0); u16(&b, 0); u32(&b, 8000u << 16);
+            if (REC_PCM) {   /* dfLa: one STREAMINFO block, 320-sample blocks, 8 kHz mono 16-bit */
+                int dfla = fbox_open(&b, "dfLa", 0, 0);
+                u8(&b, 0x80); u8(&b, 0); u16(&b, 34);
+                u16(&b, 320); u16(&b, 320); u8(&b, 0); u16(&b, 0); u8(&b, 0); u16(&b, 0);
+                /* 20 bits rate, 3 bits channels-1, 5 bits bps-1, 36 bits total samples */
+                u8(&b, 8000 >> 12); u8(&b, (8000 >> 4) & 0xff); u8(&b, (8000 & 0xf) << 4 | 0 << 1 | (15 >> 4)); u8(&b, (15 & 0xf) << 4);
+                zeros(&b, 4); zeros(&b, 16);
+                box_close(&b, dfla);
+            }
             box_close(&b, ase);
         }
         box_close(&b, stsd);
@@ -305,7 +328,7 @@ static void flush_fragment(uint64_t next_us)
         tfdt = fbox_open(&b, "tfdt", 1, 0); u64(&b, W.a_next); box_close(&b, tfdt);
         trun = fbox_open(&b, "trun", 0, 0x000301); u32(&b, W.nas); aoff_at = b.n; u32(&b, 0);
         for (int i = 0; i < W.nas; i++) {
-            uint32_t dur = REC_PCM ? W.as[i].size / 2 : W.as[i].size;
+            uint32_t dur = W.as[i].dur;
             u32(&b, dur); u32(&b, W.as[i].size); W.a_next += dur;
         }
         box_close(&b, trun); box_close(&b, traf);
@@ -398,14 +421,29 @@ static void add_audio(const uint8_t *d, int n, uint64_t us)
     if (!W.a_started) { W.a_next = (us - W.t0) * 8 / 1000; W.a_started = 1; }
     if (W.nas == W.cas) { W.cas = W.cas ? W.cas * 2 : 64; W.as = realloc(W.as, W.cas * sizeof *W.as); }
     struct asample *s = &W.as[W.nas++];
-    s->off = W.adata.n; s->us = us;
-    if (REC_PCM) {
-        bw_need(&W.adata, 2 * n);
-        for (int i = 0; i < n; i++) {
-            int16_t v = alaw_to_s16(d[i]);
-            W.adata.p[W.adata.n++] = (uint8_t)v; W.adata.p[W.adata.n++] = (uint8_t)(v >> 8);
-        }
-        s->size = 2 * n;
+    s->off = W.adata.n; s->us = us; s->dur = n;
+    if (REC_PCM) {   /* one FLAC frame, VERBATIM subframe */
+        static uint32_t frame_no;
+        uint8_t h[16];
+        int k = 0;
+        h[k++] = 0xff; h[k++] = 0xf8;                   /* sync, fixed block size */
+        h[k++] = 0x74;                                  /* block size: 16-bit field follows; rate 8 kHz */
+        h[k++] = 0x08;                                  /* mono, 16 bit */
+        uint32_t fn = frame_no++ & 0x7fffffff;          /* UTF-8 style frame number */
+        if (fn < 0x80) h[k++] = fn;
+        else if (fn < 0x800) { h[k++] = 0xc0 | fn >> 6; h[k++] = 0x80 | (fn & 0x3f); }
+        else if (fn < 0x10000) { h[k++] = 0xe0 | fn >> 12; h[k++] = 0x80 | ((fn >> 6) & 0x3f); h[k++] = 0x80 | (fn & 0x3f); }
+        else if (fn < 0x200000) { h[k++] = 0xf0 | fn >> 18; h[k++] = 0x80 | ((fn >> 12) & 0x3f); h[k++] = 0x80 | ((fn >> 6) & 0x3f); h[k++] = 0x80 | (fn & 0x3f); }
+        else { frame_no = 0; h[k++] = 0; }
+        h[k++] = (uint8_t)((n - 1) >> 8); h[k++] = (uint8_t)(n - 1);
+        h[k] = crc8(h, k); k++;
+        int start = W.adata.n;
+        bytes(&W.adata, h, k);
+        u8(&W.adata, 0x02);                             /* subframe: VERBATIM, no wasted bits */
+        for (int i = 0; i < n; i++) u16(&W.adata, (uint16_t)alaw_to_s16(d[i]));
+        uint16_t c = crc16(W.adata.p + start, W.adata.n - start);
+        u16(&W.adata, c);
+        s->size = W.adata.n - start;
     } else {
         s->size = n;
         bytes(&W.adata, d, n);
