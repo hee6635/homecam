@@ -10,7 +10,7 @@
  * (the kernel has no exFAT); it is mounted on first use and dropped when pulled out.
  *
  * /tmp/rec_on exists while recording (osdhook.so turns the icon red); in "ha"
- * mode Home Assistant sets it itself through rec.cgi. Status for rec.cgi is
+ * mode it is on while Home Assistant (an ffmpeg RTSP client) is pulling the stream. Status for rec.cgi is
  * kept in /tmp/rec_status.
  *
  * The libev thread only copies frames into a ring buffer; a separate thread
@@ -57,6 +57,9 @@ static int MIN_FREE_MB = 400;        /* keep at least this much free ... (env RE
 #define MIN_FREE_PCT  5              /* ... and this share of the card */
 
 enum { REC_OFF, REC_SD, REC_HA };
+
+/* set by the main loop: an ffmpeg client (Home Assistant) is playing the stream */
+static volatile int g_ha_streaming;
 enum { ITEM_VIDEO = 1, ITEM_AUDIO = 2 };
 
 struct item { uint32_t len; uint8_t type, key; uint16_t pad; uint64_t us; };
@@ -568,7 +571,7 @@ static void *rec_thread(void *arg)
     R.ring = malloc(RING_SIZE);
     if (!frame || !R.ring) { LOG("recorder: no memory, recording disabled"); return NULL; }
     mkdir(SD_MOUNT, 0755);
-    int mode = -1, prev_mode = -1;
+    int mode = -1;
     time_t last_check = 0;
     for (;;) {
         time_t now = time(NULL);
@@ -593,8 +596,8 @@ static void *rec_thread(void *arg)
             pthread_mutex_unlock(&R.lk);
             if (!want && W.fp) { flush_fragment(0); close_file(); }
             if (mode == REC_SD) set_flag(want && W.fp);
-            else if (mode == REC_OFF || prev_mode == REC_SD) set_flag(0);
-            prev_mode = mode;
+            else if (mode == REC_HA) set_flag(g_ha_streaming);
+            else set_flag(0);
             write_status(mode, mounted);
         }
         /* take one item */

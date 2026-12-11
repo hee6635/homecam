@@ -133,6 +133,7 @@ struct client {
     int udp_fd;                  /* UDP mode: one socket for all tracks */
     int udp_port;                /* our local port */
     int wait_idr;
+    int ffmpeg;                  /* User-Agent Lavf = Home Assistant (ffmpeg/PyAV) */
     time_t last_seen;
     char session[20];
     char rbuf[RBUF_SIZE];
@@ -538,6 +539,7 @@ static void handle_request(struct client *c, char *req)
     sscanf(req, "%31s %511s", method, url);
     header_value(req, "CSeq", cseq, sizeof cseq);
     c->last_seen = time(NULL);
+    if (header_value(req, "User-Agent", tmp, sizeof tmp) && !strncmp(tmp, "Lavf", 4)) c->ffmpeg = 1;
     DBG("client %d: %s %s", (int)(c - g_clients), method, url);
 
     if (!strcmp(method, "OPTIONS")) {
@@ -752,6 +754,12 @@ int main(int argc, char **argv)
                     DBG("client %d connected", slot);
                 }
             }
+        }
+        {   /* Home Assistant pulling the stream? (red icon in "ha" recording mode) */
+            int ha = 0;
+            for (int i = 0; i < MAX_CLIENTS; i++)
+                if (g_clients[i].used && !g_clients[i].dead && g_clients[i].playing && g_clients[i].ffmpeg) ha = 1;
+            g_ha_streaming = ha;
         }
         /* fetch_av gone (restarted / crashed)? exit so the watchdog restarts us */
         int stale = 1;

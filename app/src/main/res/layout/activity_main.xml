@@ -40,54 +40,71 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <!-- 상단 버튼: 화질 전환 / 시계 / 스크린샷 / 설정 -->
+    <!-- 상단 바: 녹화 / 다시보기 | 화질 / 소리 / 시계 / 스크린샷 / 설정 -->
     <HorizontalScrollView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|end"
-        android:layout_margin="16dp"
+        android:layout_margin="14dp"
         android:scrollbars="none">
 
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal">
+        android:layout_height="52dp"
+        android:background="@drawable/bg_topbar"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp">
 
-        <Button
+        <ImageButton
             android:id="@+id/btnRec"
-            style="@style/PillButton"
-            android:text="⏺ 녹화" />
+            style="@style/IconButton"
+            android:contentDescription="녹화"
+            android:src="@drawable/ic_rec" />
 
-        <Button
+        <ImageButton
             android:id="@+id/btnPlayback"
-            style="@style/PillButton"
-            android:text="▶ 다시보기" />
+            style="@style/IconButton"
+            android:contentDescription="다시보기"
+            android:src="@drawable/ic_library" />
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="24dp"
+            android:layout_marginStart="4dp"
+            android:layout_marginEnd="2dp"
+            android:background="#55FFFFFF" />
 
         <Button
             android:id="@+id/btnStream"
-            style="@style/PillButton"
-            android:text="서브" />
+            style="@style/ChipButton"
+            android:text="저지연" />
 
-        <Button
+        <ImageButton
             android:id="@+id/btnSound"
-            style="@style/PillButton"
-            android:text="🔊" />
+            style="@style/IconButton"
+            android:contentDescription="소리"
+            android:src="@drawable/ic_volume_up" />
 
-        <Button
+        <ImageButton
             android:id="@+id/btnClock"
-            style="@style/PillButton"
-            android:text="⏱" />
+            style="@style/IconButton"
+            android:contentDescription="지연 측정 시계"
+            android:src="@drawable/ic_schedule" />
 
-        <Button
+        <ImageButton
             android:id="@+id/btnShot"
-            style="@style/PillButton"
-            android:text="📷" />
+            style="@style/IconButton"
+            android:contentDescription="스크린샷"
+            android:src="@drawable/ic_photo" />
 
-        <Button
+        <ImageButton
             android:id="@+id/btnSettings"
-            style="@style/PillButton"
-            android:text="⚙" />
+            style="@style/IconButton"
+            android:contentDescription="설정"
+            android:src="@drawable/ic_settings" />
     </LinearLayout>
     </HorizontalScrollView>
 

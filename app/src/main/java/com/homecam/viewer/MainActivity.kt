@@ -22,6 +22,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -51,8 +52,8 @@ class MainActivity : Activity() {
     private lateinit var videoLayout: VLCVideoLayout
     private lateinit var status: TextView
     private lateinit var btnStream: Button
-    private lateinit var btnSound: Button
-    private lateinit var btnRec: Button
+    private lateinit var btnSound: ImageButton
+    private lateinit var btnRec: ImageButton
     /** 카메라 rec.cgi 마지막 상태 (null = 아직 모름) */
     private var recStatus: JSONObject? = null
     private lateinit var clock: TextView
@@ -105,12 +106,12 @@ class MainActivity : Activity() {
             restartPlayback()   // 소리 끔 = 오디오 자체를 받지 않음 (지연 영향 없음)
         }
         updateSoundLabel()
-        findViewById<Button>(R.id.btnClock).setOnClickListener { toggleClock() }
-        findViewById<Button>(R.id.btnShot).setOnClickListener { takeScreenshot() }
-        findViewById<Button>(R.id.btnSettings).setOnClickListener { showSettings() }
+        findViewById<View>(R.id.btnClock).setOnClickListener { toggleClock() }
+        findViewById<View>(R.id.btnShot).setOnClickListener { takeScreenshot() }
+        findViewById<View>(R.id.btnSettings).setOnClickListener { showSettings() }
         btnRec = findViewById(R.id.btnRec)
         btnRec.setOnClickListener { toggleRecording() }
-        findViewById<Button>(R.id.btnPlayback).setOnClickListener {
+        findViewById<View>(R.id.btnPlayback).setOnClickListener {
             startActivity(android.content.Intent(this, PlaybackActivity::class.java))
         }
 
@@ -282,11 +283,25 @@ class MainActivity : Activity() {
         })
     }
 
+    private var recBlink: android.animation.ObjectAnimator? = null
+
+    /** 녹화 중이면 빨간 버튼이 천천히 깜빡임 */
     private fun updateRecLabel() {
-        val st = recStatus
-        val recording = st?.optBoolean("recording") == true
-        btnRec.text = if (recording) "● 녹화 중" else "⏺ 녹화"
-        btnRec.setTextColor(if (recording) 0xFFFF4040.toInt() else 0xFFFFFFFF.toInt())
+        val recording = recStatus?.optBoolean("recording") == true
+        btnRec.setColorFilter(if (recording) 0xFFFF3B30.toInt() else 0xFFFFFFFF.toInt())
+        btnRec.contentDescription = if (recording) "녹화 중" else "녹화"
+        if (recording && recBlink == null) {
+            recBlink = android.animation.ObjectAnimator.ofFloat(btnRec, "alpha", 1f, 0.35f).apply {
+                duration = 800
+                repeatMode = android.animation.ValueAnimator.REVERSE
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                start()
+            }
+        } else if (!recording) {
+            recBlink?.cancel()
+            recBlink = null
+            btnRec.alpha = 1f
+        }
     }
 
     private fun toggleRecording() {
@@ -313,7 +328,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateSoundLabel() {
-        btnSound.text = if (prefs.soundOn) "🔊" else "🔇"
+        btnSound.setImageResource(if (prefs.soundOn) R.drawable.ic_volume_up else R.drawable.ic_volume_off)
     }
 
     private fun updateStreamLabel() {
