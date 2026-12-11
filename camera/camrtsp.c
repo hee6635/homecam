@@ -99,6 +99,9 @@ struct stream {
     int last_frame_no;
     unsigned long frames;
     time_t last_frame_time;
+    uint32_t last_cap_us;
+    int have_cap;
+    uint64_t ts_us;          /* continuous presentation clock in microseconds */
 };
 static struct stream g_streams[2] = {
     {.shbf_path = "/run/video_mainstream", .id = 0, .last_frame_no = -1},
@@ -330,9 +333,22 @@ static int on_video(int *user, void *buf)
     const uint8_t *data = base + HDR_SIZE;
     int len = size - HDR_SIZE;
     int frame_no, key_flag;
+    uint32_t cap_us;
     memcpy(&frame_no, base + 4, 4);
+    memcpy(&cap_us, base + 8, 4);        /* encoder capture time in microseconds (wraps) */
     memcpy(&key_flag, base + 0x14, 4);
-    uint32_t ts = (uint32_t)(now_us() * 9 / 100);   /* 90 kHz, arrival time */
+    /* 90 kHz RTP clock from the capture time; fall back to arrival time on odd jumps */
+    uint64_t arrival = now_us();
+    uint32_t step = cap_us - s->last_cap_us;
+    if (!s->have_cap || step == 0 || step > 2000000u) {
+        s->ts_us = arrival;
+    } else {
+        s->ts_us += step;
+        if (s->ts_us > arrival + 500000 || s->ts_us + 500000 < arrival) s->ts_us = arrival;  /* drift guard */
+    }
+    s->last_cap_us = cap_us;
+    s->have_cap = 1;
+    uint32_t ts = (uint32_t)(s->ts_us * 9 / 100);
 
     if (g_verbose && s->frames < 8) {
         const uint32_t *w = (const uint32_t *)base;
@@ -590,7 +606,10 @@ int main(int argc, char **argv)
     int ls = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons((uint16_t)g_port)};
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)g_port);
     if (bind(ls, (struct sockaddr *)&addr, sizeof addr) < 0 || listen(ls, 8) < 0) {
         LOG("cannot listen on port %d: %s", g_port, strerror(errno));
         return 1;
