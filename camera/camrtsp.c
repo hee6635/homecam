@@ -386,6 +386,25 @@ static int on_video(int *user, void *buf)
     return 0;
 }
 
+/* audio probe: log the first frames' header and payload start (-v) */
+static unsigned long g_audio_frames;
+static int on_audio(int *user, void *buf)
+{
+    (void)user;
+    if (!buf) return -1;
+    int size = p_shbf_get_size(buf);
+    if (g_verbose && g_audio_frames < 12 && size > HDR_SIZE) {
+        const uint32_t *w = (const uint32_t *)buf;
+        const uint8_t *d = (const uint8_t *)buf + HDR_SIZE;
+        LOG("audio len %d hdr %08x %08x %08x %08x %08x %08x %08x %08x data %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+            size - HDR_SIZE, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7],
+            d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]);
+    }
+    g_audio_frames++;
+    p_shbf_free(buf);
+    return 0;
+}
+
 static void on_closed(int *user) { LOG("shbf receiver %d closed", user ? *user : -1); }
 static void on_start(int *user) { LOG("shbf stream %d started", user ? *user : -1); }
 
@@ -403,6 +422,14 @@ static void *ev_thread(void *arg)
         p_shbfev_rcv_event(s->hdl, 1, (void *)on_closed, &ids[i]);
         p_shbfev_rcv_event(s->hdl, 0, (void *)on_start, &ids[i]);
         p_shbfev_rcv_start(s->hdl);
+    }
+    static int audio_id = 100;
+    void *ah = p_shbfev_rcv_create(loop, "/run/audio_in");
+    if (ah) {
+        p_shbfev_rcv_event(ah, 2, (void *)on_audio, &audio_id);
+        p_shbfev_rcv_event(ah, 1, (void *)on_closed, &audio_id);
+        p_shbfev_rcv_event(ah, 0, (void *)on_start, &audio_id);
+        p_shbfev_rcv_start(ah);
     }
     p_ev_run(loop, 0);
     LOG("event loop ended");
