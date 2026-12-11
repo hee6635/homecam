@@ -1,193 +1,301 @@
 /*
- * osdhook.so - LD_PRELOAD shim for fetch_av (probe build).
+ * osdhook.so - LD_PRELOAD shim for fetch_av that replaces the camera's
+ * burned-in time stamp ("2026/12/11 23:02:46" on a black box with a Mi logo)
+ * with a rounded pill:  [camera icon] 2026. 12. 11 (금) | 오후 11:02
  *
- * Logs every MI_OSD_* call that libboardav makes (arguments and the
- * memory behind pointer arguments) to /tmp/osdhook.log, then forwards
- * the call unchanged. Used to learn the widget format before replacing
- * the time stamp drawing.
+ * How the stock OSD works (learned with the probe build of this file):
+ *   libboardav creates, per encoder channel (0 = mainstream, 3 = substream):
+ *     - a black rectangle widget behind everything   MI_OSD_CreateRectWidgetEx(&h, chn, {x,y,w,h}, color, 1, 0)
+ *     - a 36x48 / 12x16 logo YUV widget at x = 0     MI_OSD_CreateYuvWidget(&h, chn, buf, size, {x,y}, w, h)
+ *     - a 420x48 / 140x16 time YUV widget            (same call)
+ *   and calls MI_OSD_UpdateYuvWidget(h, buf, size, {x,y}, w, h) once a second.
+ *   Widgets are NV12. A pixel with Y=0,U=0,V=0 is transparent (colour key);
+ *   every other value is opaque.
+ *
+ * This shim enlarges/moves the time widget and draws its own image into it,
+ * clears the logo, and shrinks the black rectangle out of the way. Glyphs come
+ * from /mnt/data/data/font/osdfont.bin (made by gen_osdfont.ps1). If that file
+ * is missing, every call is passed through unchanged.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
-#include <stdio.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <stdarg.h>
-#include <pthread.h>
-#include <unistd.h>
+#include <time.h>
 
 typedef uint32_t u32;
 typedef int (*fn8)(u32, u32, u32, u32, u32, u32, u32, u32);
 
-static pthread_mutex_t g_lk = PTHREAD_MUTEX_INITIALIZER;
-static FILE *g_log;
+#define FONT_PATH "/mnt/data/data/font/osdfont.bin"
 
-static void logf_(const char *fmt, ...)
-{
-    if (!g_log) {
-        g_log = fopen("/tmp/osdhook.log", "a");
-        if (!g_log) return;
-        setvbuf(g_log, NULL, _IOLBF, 0);
-    }
-    va_list ap;
-    va_start(ap, fmt);
-    vfprintf(g_log, fmt, ap);
-    va_end(ap);
-}
+/* ───────────── glyph atlas ───────────── */
 
-/* Safe read of our own memory: fails cleanly for bad pointers. */
-static int g_pipe[2] = { -1, -1 };
-static int peek(u32 addr, void *dst, size_t n)
-{
-    /* write() from a bad pointer returns EFAULT instead of crashing */
-    if (g_pipe[0] < 0 && pipe(g_pipe) != 0) return 0;
-    unsigned char *d = dst;
-    while (n) {
-        size_t c = n > 4096 ? 4096 : n;
-        if (write(g_pipe[1], (void *)(uintptr_t)addr, c) != (ssize_t)c) return 0;
-        if (read(g_pipe[0], d, c) != (ssize_t)c) return 0;
-        d += c; addr += c; n -= c;
-    }
-    return 1;
-}
+struct glyph { u32 cp; int w; const unsigned char *a; };
+struct gset { int h; int n; struct glyph *g; };
+static struct gset g_set[2];
+static int g_font_ok;
 
-static void dump_ptr(int i, u32 v, size_t n)
+static void load_font(void)
 {
-    unsigned char b[256];
-    if (v < 0x10000 || n > sizeof b || !peek(v, b, n)) return;
-    logf_("    a%d@%08x:", i, v);
-    for (size_t k = 0; k < n; k++) logf_("%s%02x", (k % 32) ? " " : "\n      ", b[k]);
-    logf_("\n");
-}
-
-/* Dump a big buffer once to a file for offline inspection. */
-static void save_buf(const char *tag, u32 addr, size_t n)
-{
-    static unsigned char tmp[4096];
-    char path[96];
-    snprintf(path, sizeof path, "/tmp/osd_%s_%08x.bin", tag, addr);
-    FILE *f = fopen(path, "wb");
+    static int tried;
+    if (tried) return;
+    tried = 1;
+    FILE *f = fopen(FONT_PATH, "rb");
     if (!f) return;
-    size_t done = 0;
-    while (done < n) {
-        size_t c = n - done > sizeof tmp ? sizeof tmp : n - done;
-        if (!peek(addr + done, tmp, c)) break;
-        fwrite(tmp, 1, c, f);
-        done += c;
-    }
+    static unsigned char *data;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    data = malloc(n);
+    if (!data || fread(data, 1, n, f) != (size_t)n || n < 6 || memcmp(data, "OSDF", 4)) { fclose(f); return; }
     fclose(f);
-    logf_("    saved %zu bytes -> %s\n", done, path);
-}
-
-#define HOOK(name)                                                              \
-    int name(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7)    \
-    {                                                                           \
-        static fn8 real;                                                        \
-        static int calls;                                                       \
-        if (!real) real = (fn8)dlsym(RTLD_NEXT, #name);                         \
-        u32 a[8] = { a0, a1, a2, a3, a4, a5, a6, a7 };                          \
-        pthread_mutex_lock(&g_lk);                                              \
-        int verbose = calls++ < 12;                                             \
-        if (verbose) {                                                          \
-            logf_("%s #%d args %08x %08x %08x %08x %08x %08x %08x %08x\n", #name, calls, \
-                  a0, a1, a2, a3, a4, a5, a6, a7);                                      \
-            for (int i = 0; i < 8; i++) dump_ptr(i, a[i], 64);                  \
-            extra_##name(a, calls);                                             \
-        }                                                                       \
-        pthread_mutex_unlock(&g_lk);                                            \
-        tweak_##name(a);                                                        \
-        int r = real ? real(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]) : -1; \
-        if (verbose) {                                                          \
-            pthread_mutex_lock(&g_lk);                                          \
-            logf_("  -> %d\n", r);                                              \
-            for (int i = 0; i < 4; i++) dump_ptr(i, a[i], 16);                  \
-            pthread_mutex_unlock(&g_lk);                                        \
-        }                                                                       \
-        return r;                                                               \
-    }
-
-static void extra_none(u32 *a, int calls) { (void)a; (void)calls; }
-
-/* For YUV widget updates, save the pointed-to structures' first pointer
- * targets (the pixel buffer is probably referenced from a struct). */
-static void extra_yuv(u32 *a, int calls)
-{
-    /* Create: a2 = pixel buffer, a3 = size. Update: a1 = buffer, a2 = size */
-    char tag[32];
-    if (calls > 4) return;
-    snprintf(tag, sizeof tag, "n%d", calls);
-    if (a[3] > 0 && a[3] < 0x40000 && a[2] > 0x10000) save_buf(tag, a[2], a[3]);
-    if (a[2] > 0 && a[2] < 0x40000 && a[1] > 0x10000) save_buf(tag, a[1], a[2]);
-}
-
-/* Experiment: rect colour 0x80 instead of 0xff; main time widget gets test bands */
-static void tweak_none(u32 *a) { (void)a; }
-static void tweak_rect(u32 *a)
-{
-    static u32 rect[2][4];
-    static int n;
-    u32 *r = rect[n++ & 1];
-    memcpy(r, (void *)(uintptr_t)a[2], 16);
-    r[2] = 2; r[3] = 2;              /* shrink the black box to 2x2 */
-    a[2] = (u32)(uintptr_t)r;
-}
-static void probe_getters(void)
-{
-    static const char *names[] = { "MI_OSD_GetAlphaConfig", "MI_OSD_GetColorKeyConfig",
-                                    "MI_OSD_GetPalette", "MI_OSD_GetInvertColor" };
-    for (int n = 0; n < 4; n++) {
-        fn8 f = (fn8)dlsym(RTLD_DEFAULT, names[n]);
-        if (!f) { logf_("%s: not found\n", names[n]); continue; }
-        for (int chn = 0; chn < 4; chn += 3) {
-            static u32 buf[2048];
-            for (int i = 0; i < 2048; i++) buf[i] = 0xa5a5a5a5;
-            int r = f(chn, (u32)(uintptr_t)buf, 0, 0, 0, 0, 0, 0);
-            int last = -1;
-            for (int i = 0; i < 2048; i++) if (buf[i] != 0xa5a5a5a5) last = i;
-            logf_("%s(chn=%d, buf) -> %d, words changed up to %d:\n ", names[n], chn, r, last);
-            for (int i = 0; i <= last && i < 64; i++) logf_(" %08x", buf[i]);
-            logf_("\n");
+    long p = 6;
+    for (int s = 0; s < 2 && s < data[5]; s++) {
+        struct gset *gs = &g_set[s];
+        gs->h = data[p] | data[p + 1] << 8;
+        gs->n = data[p + 2] | data[p + 3] << 8;
+        p += 4;
+        gs->g = calloc(gs->n, sizeof *gs->g);
+        for (int i = 0; i < gs->n; i++) {
+            if (p + 6 > n) return;
+            gs->g[i].cp = data[p] | data[p + 1] << 8 | data[p + 2] << 16 | (u32)data[p + 3] << 24;
+            gs->g[i].w = data[p + 4] | data[p + 5] << 8;
+            gs->g[i].a = data + p + 6;
+            p += 6 + (long)gs->g[i].w * gs->h;
+            if (p > n) return;
         }
     }
+    g_font_ok = g_set[0].n && g_set[1].n;
 }
-static void tweak_upd(u32 *a)
+
+static const struct glyph *find_glyph(const struct gset *gs, u32 cp)
 {
-    static int probed;
-    (void)probed;
-    if (a[4] != 420 || a[5] != 48) return;
-    unsigned char *y = (unsigned char *)(uintptr_t)a[1];
-    unsigned char *uv = y + 420 * 48;
-    static const unsigned char band[8][3] = {
-        { 0, 128, 128 }, { 1, 128, 128 }, { 8, 128, 128 }, { 0, 0, 0 },
-        { 16, 0, 0 }, { 255, 255, 255 }, { 0, 255, 255 }, { 235, 128, 128 } };
-    for (int r = 0; r < 48; r++)
-        for (int x = 0; x < 416; x++) {
-            const unsigned char *b = band[x / 52];
-            y[r * 420 + x] = b[0];
-            if (!(r & 1)) { uv[(r / 2) * 420 + (x & ~1)] = b[1]; uv[(r / 2) * 420 + (x | 1)] = b[2]; }
+    for (int i = 0; i < gs->n; i++)
+        if (gs->g[i].cp == cp) return &gs->g[i];
+    return NULL;
+}
+
+/* ───────────── layout per stream ───────────── */
+
+struct style {
+    int set;            /* glyph set */
+    int x, y;           /* widget position in the frame */
+    int ph, radius;     /* pill height and corner radius */
+    int pad_l, pad_r;   /* inner padding */
+    int icon_gap;       /* after the icon */
+    int space;          /* width of ' ' */
+    int track;          /* extra space between glyphs */
+    int div_gap, div_h; /* divider: gap on each side, height */
+};
+
+static const struct style st_main = { 0, 24, 24, 44, 14, 16, 18, 10, 7, 1, 12, 18 };
+static const struct style st_sub  = { 1,  8,  8, 20,  6,  7,  8,  4, 3, 0,  5,  8 };
+
+#define Y_BG   40      /* pill background (dark gray) */
+#define Y_TEXT 235     /* white */
+#define Y_DIV  110     /* divider line */
+
+struct osd {
+    const struct style *st;
+    u32 handle;         /* time widget handle */
+    u32 logo;           /* logo widget handle */
+    int w, h;           /* widget size */
+    unsigned char *buf; /* NV12, w*h*3/2 */
+    u32 pos[2];
+    int last_min;       /* minute currently drawn */
+};
+static struct osd g_osd[2];   /* 0 = mainstream (chn 0), 1 = substream (chn 3) */
+
+static struct osd *osd_for_chn(u32 chn) { return chn == 0 ? &g_osd[0] : chn == 3 ? &g_osd[1] : NULL; }
+
+/* Text as code points; 0xE000 = icon, '|' = divider. */
+static int make_text(u32 *out, const struct tm *tm)
+{
+    static const u32 wd[7] = { 0xC77C, 0xC6D4, 0xD654, 0xC218, 0xBAA9, 0xAE08, 0xD1A0 };  /* 일월화수목금토 */
+    char date[40], hm[8];
+    int n = 0;
+    out[n++] = 0xE000;
+    snprintf(date, sizeof date, "%d. %d. %d (", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday);
+    for (char *p = date; *p; p++) out[n++] = (unsigned char)*p;
+    out[n++] = wd[tm->tm_wday % 7];
+    out[n++] = ')';
+    out[n++] = '|';
+    out[n++] = 0xC624;                                   /* 오 */
+    out[n++] = tm->tm_hour < 12 ? 0xC804 : 0xD6C4;       /* 전 / 후 */
+    out[n++] = ' ';
+    int h12 = tm->tm_hour % 12;
+    snprintf(hm, sizeof hm, "%d:%02d", h12 ? h12 : 12, tm->tm_min);
+    for (char *p = hm; *p; p++) out[n++] = (unsigned char)*p;
+    return n;
+}
+
+static int text_width(const struct style *st, const u32 *t, int n)
+{
+    const struct gset *gs = &g_set[st->set];
+    int w = 0;
+    for (int i = 0; i < n; i++) {
+        if (t[i] == ' ') { w += st->space; continue; }
+        if (t[i] == '|') { w += 2 * st->div_gap + 2; continue; }
+        const struct glyph *g = find_glyph(gs, t[i]);
+        if (!g) continue;
+        w += g->w + (t[i] == 0xE000 ? st->icon_gap : st->track);
+    }
+    return w;
+}
+
+/* Widest possible pill, so the widget never has to change size. */
+static int max_pill_width(const struct style *st)
+{
+    struct tm tm = { 0 };
+    int best = 0;
+    tm.tm_year = 2088 - 1900; tm.tm_mon = 11; tm.tm_mday = 28; tm.tm_hour = 22; tm.tm_min = 58;
+    for (int wd = 0; wd < 7; wd++)
+        for (int pm = 0; pm < 2; pm++) {
+            u32 t[64];
+            tm.tm_wday = wd; tm.tm_hour = pm ? 22 : 10;
+            int n = make_text(t, &tm);
+            int w = st->pad_l + text_width(st, t, n) + st->pad_r;
+            if (w > best) best = w;
         }
+    return best;
 }
-#define tweak_MI_OSD_CreateYuvWidget     tweak_none
-#define tweak_MI_OSD_UpdateYuvWidget     tweak_upd
-#define tweak_MI_OSD_CreateRectWidgetEx  tweak_rect
-#define tweak_MI_OSD_UpdateRectWidget    tweak_none
-#define tweak_MI_OSD_SetWidgetVisible    tweak_none
-#define tweak_MI_OSD_DestroyWidget       tweak_none
 
-#define extra_MI_OSD_CreateYuvWidget     extra_yuv
-#define extra_MI_OSD_UpdateYuvWidget     extra_yuv
-#define extra_MI_OSD_CreateRectWidgetEx  extra_none
-#define extra_MI_OSD_UpdateRectWidget    extra_none
-#define extra_MI_OSD_SetWidgetVisible    extra_none
-#define extra_MI_OSD_DestroyWidget       extra_none
-
-HOOK(MI_OSD_CreateYuvWidget)
-HOOK(MI_OSD_UpdateYuvWidget)
-HOOK(MI_OSD_CreateRectWidgetEx)
-HOOK(MI_OSD_UpdateRectWidget)
-HOOK(MI_OSD_SetWidgetVisible)
-HOOK(MI_OSD_DestroyWidget)
-
-__attribute__((constructor)) static void init(void)
+static int inside_pill(int x, int y, int pw, int ph, int r)
 {
-    logf_("osdhook loaded in pid %d\n", getpid());
+    if (x < 0 || y < 0 || x >= pw || y >= ph) return 0;
+    int cx = x < r ? r : x >= pw - r ? pw - r - 1 : x;
+    int cy = y < r ? r : y >= ph - r ? ph - r - 1 : y;
+    int dx = x - cx, dy = y - cy;
+    /* pixel centres: compare (dx+.5)^2 + (dy+.5)^2 with r^2, in quarter units */
+    int ex = 2 * dx + (dx < 0 ? 1 : dx > 0 ? -1 : 0), ey = 2 * dy + (dy < 0 ? 1 : dy > 0 ? -1 : 0);
+    return ex * ex + ey * ey <= 4 * r * r;
+}
+
+static void draw(struct osd *o, const struct tm *tm)
+{
+    const struct style *st = o->st;
+    const struct gset *gs = &g_set[st->set];
+    int W = o->w, H = o->h;
+    unsigned char *Y = o->buf, *UV = o->buf + W * H;
+    u32 t[64];
+    int n = make_text(t, tm);
+    int pw = st->pad_l + text_width(st, t, n) + st->pad_r;
+    if (pw > W) pw = W;
+    pw &= ~1;
+
+    /* background: decide per 2x2 block (chroma is shared), key colour outside */
+    for (int by = 0; by < H; by += 2)
+        for (int bx = 0; bx < W; bx += 2) {
+            int in = inside_pill(bx, by, pw, st->ph, st->radius) | inside_pill(bx + 1, by, pw, st->ph, st->radius) |
+                     inside_pill(bx, by + 1, pw, st->ph, st->radius) | inside_pill(bx + 1, by + 1, pw, st->ph, st->radius);
+            unsigned char yv = in ? Y_BG : 0, c = in ? 128 : 0;
+            Y[by * W + bx] = Y[by * W + bx + 1] = Y[(by + 1) * W + bx] = Y[(by + 1) * W + bx + 1] = yv;
+            UV[(by / 2) * W + bx] = UV[(by / 2) * W + bx + 1] = c;
+        }
+
+    /* glyphs, alpha-blended white over the background */
+    int x = st->pad_l, top = (st->ph - gs->h) / 2;
+    for (int i = 0; i < n; i++) {
+        if (t[i] == ' ') { x += st->space; continue; }
+        if (t[i] == '|') {
+            int dx = x + st->div_gap, y0 = (st->ph - st->div_h) / 2;
+            for (int yy = y0; yy < y0 + st->div_h; yy++)
+                for (int k = 0; k < (st->set ? 1 : 2); k++)
+                    if (dx + k < pw) Y[yy * W + dx + k] = Y_DIV;
+            x += 2 * st->div_gap + 2;
+            continue;
+        }
+        const struct glyph *g = find_glyph(gs, t[i]);
+        if (!g) continue;
+        for (int yy = 0; yy < gs->h; yy++)
+            for (int xx = 0; xx < g->w; xx++) {
+                int a = g->a[yy * g->w + xx], px = x + xx, py = top + yy;
+                if (!a || px >= pw || py < 0 || py >= st->ph) continue;
+                unsigned char *d = &Y[py * W + px];
+                *d = (unsigned char)(*d + ((Y_TEXT - *d) * a + 127) / 255);
+            }
+        x += g->w + (t[i] == 0xE000 ? st->icon_gap : st->track);
+    }
+}
+
+static void refresh(struct osd *o)
+{
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    int m = tm.tm_year * 600000 + tm.tm_yday * 1440 + tm.tm_hour * 60 + tm.tm_min;
+    if (m == o->last_min) return;
+    o->last_min = m;
+    draw(o, &tm);
+}
+
+/* ───────────── hooks ───────────── */
+
+#define REAL(name) static fn8 real; if (!real) real = (fn8)dlsym(RTLD_NEXT, #name); if (!real) return -1
+
+int MI_OSD_CreateRectWidgetEx(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7)
+{
+    REAL(MI_OSD_CreateRectWidgetEx);
+    load_font();
+    struct osd *o = osd_for_chn(a1);
+    if (g_font_ok && o && a2) {
+        /* the black box: make it 2x2 and tuck it behind the pill */
+        static u32 rect[2][4];
+        u32 *r = rect[o == &g_osd[1]];
+        memcpy(r, (void *)(uintptr_t)a2, sizeof rect[0]);
+        const struct style *st = o == &g_osd[0] ? &st_main : &st_sub;
+        r[0] = st->x + st->radius + 2; r[1] = st->y + st->ph / 2; r[2] = 2; r[3] = 2;
+        a2 = (u32)(uintptr_t)r;
+    }
+    return real(a0, a1, a2, a3, a4, a5, a6, a7);
+}
+
+int MI_OSD_CreateYuvWidget(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7)
+{
+    REAL(MI_OSD_CreateYuvWidget);
+    load_font();
+    struct osd *o = osd_for_chn(a1);
+    if (!g_font_ok || !o) return real(a0, a1, a2, a3, a4, a5, a6, a7);
+
+    int is_time = (a1 == 0 && a5 == 420 && a6 == 48) || (a1 == 3 && a5 == 140 && a6 == 16);
+    if (!is_time) {
+        /* logo: make it fully transparent */
+        int r;
+        if (a2 && a3) memset((void *)(uintptr_t)a2, 0, a3);
+        r = real(a0, a1, a2, a3, a4, a5, a6, a7);
+        if (r == 0 && a0) o->logo = *(u32 *)(uintptr_t)a0;
+        return r;
+    }
+
+    o->st = o == &g_osd[0] ? &st_main : &st_sub;
+    if (!o->buf) {
+        o->w = (max_pill_width(o->st) + 15) & ~15;
+        o->h = (o->st->ph + 1) & ~1;
+        o->buf = calloc(1, o->w * o->h * 3 / 2);
+        if (!o->buf) return real(a0, a1, a2, a3, a4, a5, a6, a7);
+    }
+    o->pos[0] = o->st->x;
+    o->pos[1] = o->st->y;
+    o->last_min = -1;
+    refresh(o);
+    int r = real(a0, a1, (u32)(uintptr_t)o->buf, o->w * o->h * 3 / 2, (u32)(uintptr_t)o->pos, o->w, o->h, a7);
+    if (r == 0 && a0) o->handle = *(u32 *)(uintptr_t)a0;
+    return r;
+}
+
+int MI_OSD_UpdateYuvWidget(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7)
+{
+    REAL(MI_OSD_UpdateYuvWidget);
+    for (int i = 0; i < 2; i++) {
+        struct osd *o = &g_osd[i];
+        if (!o->buf) continue;
+        if (a0 == o->handle) {
+            refresh(o);
+            return real(a0, (u32)(uintptr_t)o->buf, o->w * o->h * 3 / 2, (u32)(uintptr_t)o->pos, o->w, o->h, a6, a7);
+        }
+        if (a0 == o->logo && a1 && a2) memset((void *)(uintptr_t)a1, 0, a2);
+    }
+    return real(a0, a1, a2, a3, a4, a5, a6, a7);
 }
