@@ -56,4 +56,8 @@ class Prefs(context: Context) {
 
     fun ptzUrl(dir: String, steps: Int): String =
         "http://$host:$ptzPort/cgi-bin/ptz.cgi?dir=$dir&steps=$steps"
+
+    /** 녹화 설정/상태 (카메라 rec.cgi). query 예: "mode=sd", 빈 값이면 상태만 */
+    fun recUrl(query: String = ""): String =
+        "http://$host:$ptzPort/cgi-bin/rec.cgi" + if (query.isEmpty()) "" else "?$query"
 }

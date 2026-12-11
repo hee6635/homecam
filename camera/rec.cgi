@@ -21,8 +21,7 @@ for kv in $QUERY_STRING; do
 done
 IFS="$OLD_IFS"
 
-echo "Content-Type: application/json"
-echo ""
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 
 if [ -n "$MODE" ]; then
     echo "mode=$MODE" > "$CONF.tmp" && mv "$CONF.tmp" "$CONF" && sync
@@ -39,9 +38,9 @@ fi
 cur=$(sed -n 's/^mode=//p' "$CONF" 2>/dev/null)
 [ -z "$cur" ] && cur=off
 if [ -e "$FLAG" ]; then recording=true; else recording=false; fi
-if [ -f "$STATUS" ] && [ -z "$MODE" ]; then
+if [ -f "$STATUS" ]; then
     # camrtsp's status, with the flag read now (it may have changed since)
-    sed -e "s/\"recording\":[a-z]*/\"recording\":$recording/" "$STATUS"
+    sed -e "s/\"recording\":[a-z]*/\"recording\":$recording/" -e "s/\"mode\":\"[a-z]*\"/\"mode\":\"$cur\"/" "$STATUS"
 else
     echo "{\"mode\":\"$cur\",\"recording\":$recording}"
 fi

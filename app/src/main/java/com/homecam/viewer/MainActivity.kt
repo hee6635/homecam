@@ -23,6 +23,8 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import okhttp3.Call
@@ -34,6 +36,7 @@ import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
+import org.json.JSONObject
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -371,9 +374,36 @@ class MainActivity : Activity() {
             box.addView(this)
         }
 
+        // 녹화 방식: 카메라 rec.cgi 에서 읽어오고, 저장할 때 바뀌었으면 보냄
+        box.addView(TextView(this).apply { text = "녹화"; setPadding(0, pad, 0, 0) })
+        val recModes = listOf("off" to "끔", "sd" to "SD카드 (카메라에 24시간 녹화)", "ha" to "홈어시스턴트")
+        val recGroup = RadioGroup(this)
+        val recButtons = recModes.map { (_, label) ->
+            RadioButton(this).apply { text = label; id = View.generateViewId(); isEnabled = false; recGroup.addView(this) }
+        }
+        box.addView(recGroup)
+        val recInfo = TextView(this).apply { text = "카메라에서 불러오는 중…"; box.addView(this) }
+        var recLoaded: String? = null
+        http.newCall(Request.Builder().url(prefs.recUrl()).build()).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                ui.post { recInfo.text = "카메라 녹화 설정을 못 불러왔어요" }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val st = response.use { r -> runCatching { JSONObject(r.body!!.string()) }.getOrNull() }
+                ui.post {
+                    if (st == null) { recInfo.text = "카메라 녹화 설정을 못 불러왔어요"; return@post }
+                    val mode = st.optString("mode", "off")
+                    recLoaded = mode
+                    recButtons.forEach { it.isEnabled = true }
+                    recButtons[recModes.indexOfFirst { it.first == mode }.coerceAtLeast(0)].isChecked = true
+                    recInfo.text = recStatusText(st)
+                }
+            }
+        })
+
         AlertDialog.Builder(this)
             .setTitle("설정  (${BuildConfig.VERSION_NAME})")
-            .setView(box)
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("저장") { _, _ ->
                 prefs.host = host.text.toString().ifBlank { prefs.host }
                 rtsp.text.toString().toIntOrNull()?.let { prefs.rtspPort = it }
@@ -383,10 +413,36 @@ class MainActivity : Activity() {
                 prefs.invertPan = invPan.isChecked
                 prefs.invertTilt = invTilt.isChecked
                 prefs.useUdp = udp.isChecked
+                val picked = recButtons.indexOfFirst { it.isChecked }
+                if (recLoaded != null && picked >= 0 && recModes[picked].first != recLoaded) {
+                    setRecMode(recModes[picked].first, recModes[picked].second)
+                }
                 restartPlayback()
             }
             .setNegativeButton("취소", null)
             .show()
+    }
+
+    private fun recStatusText(st: JSONObject): String {
+        val sd = if (st.optBoolean("sd")) {
+            val free = st.optLong("sd_free_mb") / 1024.0
+            val total = st.optLong("sd_total_mb") / 1024.0
+            String.format(Locale.US, "SD카드: %.1f / %.1f GB 남음", free, total)
+        } else "SD카드: 없음 (FAT32 카드를 꽂으면 자동 인식)"
+        val rec = if (st.optBoolean("recording")) "지금 녹화 중 ●" else "녹화 안 하는 중"
+        return "$sd\n$rec"
+    }
+
+    private fun setRecMode(mode: String, label: String) {
+        http.newCall(Request.Builder().url(prefs.recUrl("mode=$mode")).build()).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                ui.post { toast("녹화 설정을 카메라에 못 보냈어요") }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val ok = response.use { it.isSuccessful }
+                ui.post { toast(if (ok) "녹화: $label" else "녹화 설정 실패 (${response.code})") }
+            }
+        })
     }
 
     // ───────────────────────── 지연 측정 시계 ─────────────────────────
