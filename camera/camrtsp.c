@@ -359,6 +359,9 @@ static void send_frame(struct client *c, struct stream *s, const struct nalref *
     maybe_rtcp(c, TRACK_VIDEO);
 }
 
+/* ---- SD card recording (separate writer thread) ---- */
+#include "recorder.c"
+
 /* ---- shbf callbacks (run on the libev thread) ---- */
 static int on_video(int *user, void *buf)
 {
@@ -374,7 +377,8 @@ static int on_video(int *user, void *buf)
     memcpy(&frame_no, base + 4, 4);
     memcpy(&cap_us, base + 8, 4);        /* encoder capture time in microseconds (wraps) */
     memcpy(&key_flag, base + 0x14, 4);
-    uint32_t ts = rtp_clock(TRACK_VIDEO, capclock_step(&s->clock, cap_us));
+    uint64_t us = capclock_step(&s->clock, cap_us);
+    uint32_t ts = rtp_clock(TRACK_VIDEO, us);
 
     if (g_verbose && s->frames < 8) {
         const uint32_t *w = (const uint32_t *)base;
@@ -408,6 +412,7 @@ static int on_video(int *user, void *buf)
     }
     pthread_mutex_unlock(&g_lock);
 
+    if (s->id == 0) rec_video(s, data, len, key, has_params, us);   /* record the mainstream */
     p_shbf_free(buf);
     return 0;
 }
@@ -425,8 +430,10 @@ static int on_audio(int *user, void *buf)
     int len = size - HDR_SIZE;
     uint32_t cap_us;
     memcpy(&cap_us, (const uint8_t *)buf + 0x10, 4);
-    uint32_t ts = rtp_clock(TRACK_AUDIO, capclock_step(&g_audio_clock, cap_us));
+    uint64_t us = capclock_step(&g_audio_clock, cap_us);
+    uint32_t ts = rtp_clock(TRACK_AUDIO, us);
     g_audio_frames++;
+    rec_audio(data, len, us);
 
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < MAX_CLIENTS; i++) {
@@ -673,6 +680,7 @@ int main(int argc, char **argv)
     }
     signal(SIGPIPE, SIG_IGN);
     load_libs();
+    rec_start();
 
     int ls = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;

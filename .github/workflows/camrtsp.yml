@@ -19,7 +19,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD/camera:/src" -w /src ubuntu:18.04 sh -c '
             apt-get update -qq && apt-get install -y -qq gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf >/dev/null &&
-            arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -o camrtsp camrtsp.c -ldl -lpthread &&
+            arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -o camrtsp camrtsp.c -ldl -lpthread -lrt &&
             arm-linux-gnueabihf-strip camrtsp &&
             arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -shared -fPIC -o libosdhook.so osdhook.c -ldl -lpthread &&
             arm-linux-gnueabihf-strip libosdhook.so &&
