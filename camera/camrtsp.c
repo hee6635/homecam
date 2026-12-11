@@ -142,6 +142,7 @@ struct client {
     int olen;
 };
 static struct client g_clients[MAX_CLIENTS];
+static time_t g_block_until;          /* refuse ffmpeg (Home Assistant) clients until then */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_port = 8555;
 
@@ -540,6 +541,11 @@ static void handle_request(struct client *c, char *req)
     header_value(req, "CSeq", cseq, sizeof cseq);
     c->last_seen = time(NULL);
     if (header_value(req, "User-Agent", tmp, sizeof tmp) && !strncmp(tmp, "Lavf", 4)) c->ffmpeg = 1;
+    if (c->ffmpeg && time(NULL) < g_block_until) {          /* HA recording was stopped from the app */
+        reply(c, cseq, "503 Service Unavailable", NULL, NULL);
+        c->closing = 1;
+        return;
+    }
     DBG("client %d: %s %s", (int)(c - g_clients), method, url);
 
     if (!strcmp(method, "OPTIONS")) {
@@ -756,8 +762,21 @@ int main(int argc, char **argv)
             }
         }
         {   /* Home Assistant pulling the stream? (red icon in "ha" recording mode) */
-            int kick = access("/tmp/rec_kick", F_OK) == 0;   /* rec.cgi?stop: end HA's recording */
-            if (kick) unlink("/tmp/rec_kick");
+            /* rec.cgi?stop=N writes /tmp/rec_block = epoch until which ffmpeg clients are refused:
+               dropping HA alone is not enough, its stream worker reconnects ~10 s later */
+            int kick = 0;
+            static time_t last_block_check;
+            if (now != last_block_check) {
+                last_block_check = now;
+                FILE *bf = fopen("/tmp/rec_block", "r");
+                if (bf) {
+                    long until = 0;
+                    if (fscanf(bf, "%ld", &until) == 1) g_block_until = until;
+                    fclose(bf);
+                    unlink("/tmp/rec_block");
+                    kick = 1;
+                }
+            }
             int ha = 0;
             for (int i = 0; i < MAX_CLIENTS && kick; i++)
                 if (g_clients[i].used && g_clients[i].ffmpeg) { g_clients[i].dead = 1; LOG("rec: stop, dropping ffmpeg client %d", i); }
