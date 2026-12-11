@@ -11,8 +11,11 @@ android {
         applicationId = "com.homecam.viewer"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        // CI 빌드 번호 = 버전 = Release 태그(build-N). 앱 내 업데이트가 이 숫자로 비교함
+        val buildNo = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = buildNo
+        versionName = "build-$buildNo"
+        buildConfigField("String", "UPDATE_REPO", "\"hee6635/homecam\"")
 
         // 대부분의 폰(64비트)과 구형 32비트 폰만 포함해서 APK 크기를 줄임
         ndk {
@@ -52,6 +55,7 @@ android {
     }
     buildFeatures {
         viewBinding = false
+        buildConfig = true
     }
 }
 

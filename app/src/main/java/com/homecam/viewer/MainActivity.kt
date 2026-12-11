@@ -94,6 +94,39 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btnSettings).setOnClickListener { showSettings() }
 
         updateStreamLabel()
+
+        updater = Updater(this)
+        updater.check { rel -> askUpdate(rel) }
+    }
+
+    // ───────────────────────── 앱 업데이트 ─────────────────────────
+
+    private lateinit var updater: Updater
+
+    private fun askUpdate(rel: Updater.Release) {
+        if (isFinishing) return
+        AlertDialog.Builder(this)
+            .setTitle("새 버전이 있어요")
+            .setMessage("지금: ${BuildConfig.VERSION_NAME}\n새 버전: build-${rel.build}\n\n업데이트할까요?")
+            .setPositiveButton("업데이트") { _, _ -> startUpdate(rel) }
+            .setNegativeButton("나중에", null)
+            .show()
+    }
+
+    private fun startUpdate(rel: Updater.Release) {
+        if (!updater.ensureInstallAllowed()) {
+            toast("'이 출처 허용'을 켠 뒤 앱을 다시 열어 주세요")
+            return
+        }
+        showStatus("업데이트 받는 중… 0%")
+        updater.downloadAndInstall(
+            rel,
+            onProgress = { pct -> showStatus(if (pct < 100) "업데이트 받는 중… $pct%" else "설치 준비 중…") },
+            onError = { msg ->
+                showStatus(null)
+                toast("업데이트 실패: $msg")
+            },
+        )
     }
 
     override fun onStart() {
@@ -325,7 +358,7 @@ class MainActivity : Activity() {
         }
 
         AlertDialog.Builder(this)
-            .setTitle("설정")
+            .setTitle("설정  (${BuildConfig.VERSION_NAME})")
             .setView(box)
             .setPositiveButton("저장") { _, _ ->
                 prefs.host = host.text.toString().ifBlank { prefs.host }

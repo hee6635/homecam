@@ -4,9 +4,10 @@
 클라우드 없이 RTSP(H.265) 영상 + HTTP PTZ 조종.
 
 ## 설치
-1. 이 저장소의 **Releases** → 최신 `HomeCam.apk` 를 폰에서 다운로드
+1. 폰에서 https://github.com/hee6635/homecam/releases/latest/download/HomeCam.apk 다운로드
 2. "출처를 알 수 없는 앱 설치" 허용 후 설치
 3. 폰이 카메라와 **같은 와이파이**에 있어야 함
+4. 이후 업데이트는 앱을 켤 때 "새 버전이 있어요" → **업데이트** 로 끝
 
 ## 기능
 - 전체 화면 라이브 영상 (libVLC, 하드웨어 디코딩, 저지연 설정)
