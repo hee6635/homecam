@@ -3,6 +3,9 @@ name: Build APK
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "camera/**"
+      - ".github/workflows/camrtsp.yml"
   workflow_dispatch:
 
 permissions:

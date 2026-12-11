@@ -1,0 +1,35 @@
+name: Build camrtsp (camera)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "camera/**"
+      - ".github/workflows/camrtsp.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 카메라 glibc가 2.25라서, 원래 framegrabber와 같은 Ubuntu 18.04 크로스 컴파일러로 빌드
+      - name: Cross-compile for ARMv7 (glibc <= 2.25)
+        run: |
+          docker run --rm -v "$PWD/camera:/src" -w /src ubuntu:18.04 sh -c '
+            apt-get update -qq && apt-get install -y -qq gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf >/dev/null &&
+            arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -o camrtsp camrtsp.c -ldl -lpthread &&
+            arm-linux-gnueabihf-strip camrtsp &&
+            arm-linux-gnueabihf-objdump -T camrtsp | grep -o "GLIBC_[0-9.]*" | sort -uV > glibc.txt'
+          cat camera/glibc.txt
+          MAX=$(tail -n1 camera/glibc.txt | sed 's/GLIBC_//')
+          echo "max glibc symbol: $MAX"
+          [ "$(printf '%s\n2.25\n' "$MAX" | sort -V | tail -n1)" = "2.25" ]
+          ls -l camera/camrtsp
+          md5sum camera/camrtsp
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: camrtsp
+          path: camera/camrtsp
