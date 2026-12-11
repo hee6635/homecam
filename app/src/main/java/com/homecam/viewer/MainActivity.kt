@@ -673,12 +673,26 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 새 방향이 오면 카메라는 하던 움직임을 끊고 새 지시만 따름. 손을 떼면 "stop" 으로 바로 멈춤 */
     private fun ptzHold(dir: String?) {
         ui.removeCallbacks(ptzRepeat)
+        val was = ptzDir
         ptzDir = dir
-        if (dir == null) return
+        if (dir == null) {
+            if (was != null) sendPtzStop()
+            return
+        }
+        ptzInFlight.set(false)   // 방향이 바뀌면 앞 요청을 기다리지 않고 바로 보냄
         sendPtz(dir)
-        ui.postDelayed(ptzRepeat, HOLD_DELAY_MS)
+        ui.postDelayed(ptzRepeat, REPEAT_MS)
+    }
+
+    private fun sendPtzStop() {
+        val req = Request.Builder().url(prefs.ptzUrl("stop", 0)).build()
+        http.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {}
+            override fun onResponse(call: Call, response: Response) { response.close() }
+        })
     }
 
     private fun sendPtz(dir: String) {

@@ -21,6 +21,7 @@ ST=/tmp/motor/status
 # 0 0 at 86 / 20 steps from the far ends). Going past an end stop loses steps, so stay inside.
 HMIN=-54; HMAX=73
 VMIN=-15; VMAX=20
+CHUNK=3             # joystick moves go in chunks of 3 steps (~0.2 s) so a new command can cut in
 
 home_h=0; home_v=0; sleep_h=0; sleep_v=20; idle_mode=none; idle_delay=120; led=orange
 [ -f "$CONF" ] && . "$CONF"
@@ -76,20 +77,44 @@ led_apply() {
 
 case "$1" in
     move)
+        # Joystick: the newest command wins. It is written to /tmp/motor/next; whoever holds the lock
+        # moves in small chunks and checks "next" between chunks, so a new direction (or "stop" when
+        # the finger lifts) replaces the rest of the old move within about 0.2 s. A request that finds
+        # the lock taken returns at once: no shell is left waiting (a pile of waiting requests once
+        # ran the camera out of memory and the hardware watchdog rebooted it).
+        # The mover runs in the background so the HTTP answer is immediate.
         [ -f /tmp/motor/calibrating ] && exit 2
-        s=${3:-5}
-        case "$2" in
-            left)  dh=$s; dv=0 ;;           # motord "pan forward" turns the view left
-            right) dh=$((-s)); dv=0 ;;
-            up)    dh=0; dv=$s ;;
-            down)  dh=0; dv=$((-s)) ;;
-            *) exit 1 ;;
-        esac
-        # joystick: if a move is still running, drop this one instead of waiting. Waiting requests
-        # piled up (kids holding the joystick on several phones) until memory ran out and the
-        # hardware watchdog rebooted the camera.
-        mkdir /tmp/motor/lock 2>/dev/null || exit 3
-        read_pos; move_to $((H + dh)) $((V + dv)); unlock ;;
+        case "$2" in left|right|up|down|stop) ;; *) exit 1 ;; esac
+        echo "$2 ${3:-5}" > /tmp/motor/next.tmp && mv /tmp/motor/next.tmp /tmp/motor/next
+        [ -d /tmp/motor/lock ] && exit 0          # a mover is running and will take it
+        # start-stop-daemon -b: a plain "&" child keeps busybox httpd from answering until it ends
+        start-stop-daemon -S -b -x /mnt/data/bin/camctl.sh -- mover
+        exit 0 ;;
+    mover)
+        while mkdir /tmp/motor/lock 2>/dev/null; do
+            while [ -f /tmp/motor/next ]; do
+                read jd jn < /tmp/motor/next; rm -f /tmp/motor/next
+                case "$jn" in ''|*[!0-9]*) jn=5 ;; esac
+                [ "$jn" -gt 50 ] && jn=50
+                # (names jd/jn/jc: raw_move and move_to use d, n, c themselves)
+                while [ "$jn" -gt 0 ] && [ ! -f /tmp/motor/next ]; do
+                    jc=$CHUNK; [ "$jn" -lt $jc ] && jc=$jn
+                    read_pos
+                    case "$jd" in
+                        left)  move_to $((H + jc)) "$V" ;;  # motord "pan forward" turns the view left
+                        right) move_to $((H - jc)) "$V" ;;
+                        up)    move_to "$H" $((V + jc)) ;;
+                        down)  move_to "$H" $((V - jc)) ;;
+                        *)     jn=0 ;;                      # stop
+                    esac
+                    jn=$((jn - jc))
+                done
+            done
+            unlock
+            # a command that came in just before the unlock: pick it up
+            [ -f /tmp/motor/next ] || break
+        done
+        exit 0 ;;
     goto)
         [ -f /tmp/motor/calibrating ] && exit 2
         lock; move_to "${2:-0}" "${3:-0}"; unlock ;;

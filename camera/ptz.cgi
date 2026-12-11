@@ -24,17 +24,16 @@ case "$DIR" in
     right) [ "$INVERT_PAN" = "1" ] && DIR=left ;;
     up)    [ "$INVERT_TILT" = "1" ] && DIR=down ;;
     down)  [ "$INVERT_TILT" = "1" ] && DIR=up ;;
+    stop)  ;;                                  # finger lifted: cut the running move short
     *) DIR="" ;;
 esac
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 if [ -z "$DIR" ]; then echo '{"ok":false,"error":"bad dir"}'; exit 0; fi
-# busy moving: answer at once, no shell left waiting
-if [ -d /tmp/motor/lock ]; then echo '{"ok":false,"error":"busy"}'; exit 0; fi
 if ! pidof motord >/dev/null; then echo '{"ok":false,"error":"motord not running"}'; exit 0; fi
+# answers at once; the newest command replaces whatever is still moving
 /mnt/data/bin/camctl.sh move "$DIR" "$STEPS"
 case $? in
     0) read H V < /tmp/motor/pos; echo "{\"ok\":true,\"h\":$H,\"v\":$V}" ;;
     2) echo '{"ok":false,"error":"calibrating"}' ;;
-    3) echo '{"ok":false,"error":"busy"}' ;;
     *) echo '{"ok":false,"error":"move failed"}' ;;
 esac
