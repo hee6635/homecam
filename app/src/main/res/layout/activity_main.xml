@@ -22,7 +22,25 @@
         android:textColor="#FFFFFF"
         android:textSize="15sp" />
 
-    <!-- 상단 버튼: 화질 전환 / 스크린샷 / 설정 -->
+    <!-- 지연 측정용 폰 시계 (영상 속 카메라 시각과 비교) -->
+    <TextView
+        android:id="@+id/clock"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_margin="16dp"
+        android:background="#AA000000"
+        android:fontFamily="monospace"
+        android:paddingStart="10dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="4dp"
+        android:textColor="#00FF66"
+        android:textSize="26sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- 상단 버튼: 화질 전환 / 시계 / 스크린샷 / 설정 -->
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="wrap_content"
@@ -35,6 +53,11 @@
             android:id="@+id/btnStream"
             style="@style/PillButton"
             android:text="서브" />
+
+        <Button
+            android:id="@+id/btnClock"
+            style="@style/PillButton"
+            android:text="⏱" />
 
         <Button
             android:id="@+id/btnShot"

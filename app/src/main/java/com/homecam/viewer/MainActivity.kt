@@ -47,6 +47,8 @@ class MainActivity : Activity() {
     private lateinit var videoLayout: VLCVideoLayout
     private lateinit var status: TextView
     private lateinit var btnStream: Button
+    private lateinit var clock: TextView
+    private val clockFmt = SimpleDateFormat("HH:mm:ss.SS", Locale.US)
 
     private var libVlc: LibVLC? = null
     private var player: MediaPlayer? = null
@@ -75,6 +77,7 @@ class MainActivity : Activity() {
         videoLayout = findViewById(R.id.videoLayout)
         status = findViewById(R.id.status)
         btnStream = findViewById(R.id.btnStream)
+        clock = findViewById(R.id.clock)
 
         bindPtz(findViewById(R.id.btnUp), "up")
         bindPtz(findViewById(R.id.btnDown), "down")
@@ -86,6 +89,7 @@ class MainActivity : Activity() {
             updateStreamLabel()
             restartPlayback()
         }
+        findViewById<Button>(R.id.btnClock).setOnClickListener { toggleClock() }
         findViewById<Button>(R.id.btnShot).setOnClickListener { takeScreenshot() }
         findViewById<Button>(R.id.btnSettings).setOnClickListener { showSettings() }
 
@@ -96,11 +100,13 @@ class MainActivity : Activity() {
         super.onStart()
         hideSystemBars()
         active = true
+        if (clock.visibility == View.VISIBLE) ui.post(clockTick)
         startPlayback()
     }
 
     override fun onStop() {
         active = false
+        ui.removeCallbacks(clockTick)
         stopPlayback()
         super.onStop()
     }
@@ -114,14 +120,13 @@ class MainActivity : Activity() {
 
     private fun startPlayback() {
         if (player != null) return
-        val vlc = LibVLC(
-            this, arrayListOf(
-                "--rtsp-tcp",          // TCP로 받기 (안정적)
-                "--no-audio",          // 지금 카메라는 오디오 없음
-                "--drop-late-frames",
-                "--skip-frames",
-            )
+        val opts = arrayListOf(
+            "--no-audio",          // 지금 카메라는 오디오 없음
+            "--drop-late-frames",
+            "--skip-frames",
         )
+        if (!prefs.useUdp) opts += "--rtsp-tcp"   // TCP = 안정적, UDP = 지연 짧음
+        val vlc = LibVLC(this, opts)
         val mp = MediaPlayer(vlc)
         // 마지막 true = TextureView 사용 → 스크린샷 가능
         mp.attachViews(videoLayout, null, false, true)
@@ -313,6 +318,11 @@ class MainActivity : Activity() {
         val caching = field("영상 버퍼 ms (낮을수록 저지연, 끊기면 300~500)", prefs.cachingMs.toString(), true)
         val invPan = CheckBox(this).apply { text = "좌우 반전"; isChecked = prefs.invertPan; box.addView(this) }
         val invTilt = CheckBox(this).apply { text = "상하 반전"; isChecked = prefs.invertTilt; box.addView(this) }
+        val udp = CheckBox(this).apply {
+            text = "UDP로 받기 (지연↓, 와이파이 약하면 화면 깨짐)"
+            isChecked = prefs.useUdp
+            box.addView(this)
+        }
 
         AlertDialog.Builder(this)
             .setTitle("설정")
@@ -325,10 +335,31 @@ class MainActivity : Activity() {
                 caching.text.toString().toIntOrNull()?.let { prefs.cachingMs = it }
                 prefs.invertPan = invPan.isChecked
                 prefs.invertTilt = invTilt.isChecked
+                prefs.useUdp = udp.isChecked
                 restartPlayback()
             }
             .setNegativeButton("취소", null)
             .show()
+    }
+
+    // ───────────────────────── 지연 측정 시계 ─────────────────────────
+
+    private val clockTick = object : Runnable {
+        override fun run() {
+            clock.text = clockFmt.format(Date())
+            ui.postDelayed(this, 30)
+        }
+    }
+
+    private fun toggleClock() {
+        if (clock.visibility == View.VISIBLE) {
+            clock.visibility = View.GONE
+            ui.removeCallbacks(clockTick)
+        } else {
+            clock.visibility = View.VISIBLE
+            ui.post(clockTick)
+            toast("영상 속 카메라 시각과 비교하세요 (폰 화면 캡처하면 정확)")
+        }
     }
 
     // ───────────────────────── 기타 ─────────────────────────

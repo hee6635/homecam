@@ -11,8 +11,8 @@ android {
         applicationId = "com.homecam.viewer"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
 
         // 대부분의 폰(64비트)과 구형 32비트 폰만 포함해서 APK 크기를 줄임
         ndk {

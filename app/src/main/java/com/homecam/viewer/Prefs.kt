@@ -36,6 +36,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("invertTilt", false)
         set(v) = sp.edit().putBoolean("invertTilt", v).apply()
 
+    /** true = UDP로 받기 (지연 짧음, 와이파이 약하면 화면 깨짐), false = TCP (안정적) */
+    var useUdp: Boolean
+        get() = sp.getBoolean("useUdp", false)
+        set(v) = sp.edit().putBoolean("useUdp", v).apply()
+
     /** true = mainstream(고화질), false = substream(저지연) */
     var useMain: Boolean
         get() = sp.getBoolean("useMain", false)
