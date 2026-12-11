@@ -29,6 +29,15 @@
 #define FRAME_MAX     (512 * 1024)
 static int SEG_SECONDS = 300;        /* env REC_SEG_SECONDS overrides (testing) */
 static int REC_AUDIO = 1;            /* env REC_NO_AUDIO=1 records video only */
+static int REC_PCM = 1;              /* store sound as 16-bit PCM (sowt), env REC_ALAW=1 keeps A-law */
+
+static int16_t alaw_to_s16(uint8_t a)
+{
+    a ^= 0x55;
+    int t = (a & 0x0f) << 4, seg = (a & 0x70) >> 4;
+    t = seg ? (t + 0x108) << (seg - 1) : t + 8;
+    return (int16_t)((a & 0x80) ? t : -t);
+}
 static int MIN_FREE_MB = 400;        /* keep at least this much free ... (env REC_MIN_FREE_MB) */
 #define MIN_FREE_PCT  5              /* ... and this share of the card */
 
@@ -244,9 +253,9 @@ static void write_init(void)
             box_close(&b, hvcc);
             box_close(&b, hvc1);
         } else {
-            int alaw = box_open(&b, "alaw");
+            int ase = box_open(&b, REC_PCM ? "sowt" : "alaw");
             zeros(&b, 6); u16(&b, 1); zeros(&b, 8); u16(&b, 1); u16(&b, 16); u16(&b, 0); u16(&b, 0); u32(&b, 8000u << 16);
-            box_close(&b, alaw);
+            box_close(&b, ase);
         }
         box_close(&b, stsd);
         const char *empty[4] = { "stts", "stsc", "stsz", "stco" };
@@ -295,7 +304,10 @@ static void flush_fragment(uint64_t next_us)
         tfhd = fbox_open(&b, "tfhd", 0, 0x020000); u32(&b, 2); box_close(&b, tfhd);
         tfdt = fbox_open(&b, "tfdt", 1, 0); u64(&b, W.a_next); box_close(&b, tfdt);
         trun = fbox_open(&b, "trun", 0, 0x000301); u32(&b, W.nas); aoff_at = b.n; u32(&b, 0);
-        for (int i = 0; i < W.nas; i++) { u32(&b, W.as[i].size); u32(&b, W.as[i].size); W.a_next += W.as[i].size; }
+        for (int i = 0; i < W.nas; i++) {
+            uint32_t dur = REC_PCM ? W.as[i].size / 2 : W.as[i].size;
+            u32(&b, dur); u32(&b, W.as[i].size); W.a_next += dur;
+        }
         box_close(&b, trun); box_close(&b, traf);
     }
     box_close(&b, moof);
@@ -386,8 +398,18 @@ static void add_audio(const uint8_t *d, int n, uint64_t us)
     if (!W.a_started) { W.a_next = (us - W.t0) * 8 / 1000; W.a_started = 1; }
     if (W.nas == W.cas) { W.cas = W.cas ? W.cas * 2 : 64; W.as = realloc(W.as, W.cas * sizeof *W.as); }
     struct asample *s = &W.as[W.nas++];
-    s->off = W.adata.n; s->size = n; s->us = us;
-    bytes(&W.adata, d, n);
+    s->off = W.adata.n; s->us = us;
+    if (REC_PCM) {
+        bw_need(&W.adata, 2 * n);
+        for (int i = 0; i < n; i++) {
+            int16_t v = alaw_to_s16(d[i]);
+            W.adata.p[W.adata.n++] = (uint8_t)v; W.adata.p[W.adata.n++] = (uint8_t)(v >> 8);
+        }
+        s->size = 2 * n;
+    } else {
+        s->size = n;
+        bytes(&W.adata, d, n);
+    }
 }
 
 /* ───────────── card, config, space ───────────── */
@@ -561,6 +583,7 @@ static void rec_start(void)
     const char *e;
     if ((e = getenv("REC_SEG_SECONDS")) && atoi(e) > 0) SEG_SECONDS = atoi(e);
     if ((e = getenv("REC_NO_AUDIO")) && atoi(e)) REC_AUDIO = 0;
+    if ((e = getenv("REC_ALAW")) && atoi(e)) REC_PCM = 0;
     if ((e = getenv("REC_MIN_FREE_MB")) && atoi(e) >= 0) MIN_FREE_MB = atoi(e);
     pthread_t th;
     if (pthread_create(&th, NULL, rec_thread, NULL) != 0) LOG("recorder: thread failed");
