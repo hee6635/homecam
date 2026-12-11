@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <!-- 라이브 영상 -->
+    <org.videolan.libvlc.util.VLCVideoLayout
+        android:id="@+id/videoLayout"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- 연결 상태 -->
+    <TextView
+        android:id="@+id/status"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="#88000000"
+        android:padding="10dp"
+        android:textColor="#FFFFFF"
+        android:textSize="15sp" />
+
+    <!-- 상단 버튼: 화질 전환 / 스크린샷 / 설정 -->
+    <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="16dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btnStream"
+            style="@style/PillButton"
+            android:text="서브" />
+
+        <Button
+            android:id="@+id/btnShot"
+            style="@style/PillButton"
+            android:text="📷" />
+
+        <Button
+            android:id="@+id/btnSettings"
+            style="@style/PillButton"
+            android:text="⚙" />
+    </LinearLayout>
+
+    <!-- 방향 버튼 (꾹 누르면 계속 이동) -->
+    <RelativeLayout
+        android:id="@+id/dpad"
+        android:layout_width="204dp"
+        android:layout_height="204dp"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="20dp">
+
+        <Button
+            android:id="@+id/btnUp"
+            style="@style/DirButton"
+            android:layout_alignParentTop="true"
+            android:layout_centerHorizontal="true"
+            android:text="▲" />
+
+        <Button
+            android:id="@+id/btnDown"
+            style="@style/DirButton"
+            android:layout_alignParentBottom="true"
+            android:layout_centerHorizontal="true"
+            android:text="▼" />
+
+        <Button
+            android:id="@+id/btnLeft"
+            style="@style/DirButton"
+            android:layout_alignParentStart="true"
+            android:layout_centerVertical="true"
+            android:text="◀" />
+
+        <Button
+            android:id="@+id/btnRight"
+            style="@style/DirButton"
+            android:layout_alignParentEnd="true"
+            android:layout_centerVertical="true"
+            android:text="▶" />
+    </RelativeLayout>
+</FrameLayout>

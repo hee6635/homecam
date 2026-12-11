@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  카메라 IP를 앱 설정에서 바꿀 수 있어서 특정 주소만 허용할 수 없음.
+  이 앱은 집 와이파이(LAN)의 카메라에만 접속하므로 평문 HTTP를 허용.
+  (RTSP 영상은 libVLC가 직접 접속하므로 이 설정과 무관)
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

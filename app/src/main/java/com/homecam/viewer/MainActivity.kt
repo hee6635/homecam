@@ -1,0 +1,366 @@
+package com.homecam.viewer
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ContentValues
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.text.InputType
+import android.view.MotionEvent
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+class MainActivity : Activity() {
+
+    private lateinit var prefs: Prefs
+    private lateinit var videoLayout: VLCVideoLayout
+    private lateinit var status: TextView
+    private lateinit var btnStream: Button
+
+    private var libVlc: LibVLC? = null
+    private var player: MediaPlayer? = null
+
+    private val ui = Handler(Looper.getMainLooper())
+
+    /** 화면에 보이는 동안만 true. 꺼진 뒤에는 재연결하지 않음 */
+    private var active = false
+    private var playing = false
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(2, TimeUnit.SECONDS)
+        .readTimeout(3, TimeUnit.SECONDS)
+        .callTimeout(4, TimeUnit.SECONDS)
+        .build()
+
+    /** 앞 조종 명령이 끝나기 전엔 다음 명령을 보내지 않음 (손 뗀 뒤 더 도는 것 방지) */
+    private val ptzInFlight = AtomicBoolean(false)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        prefs = Prefs(this)
+        videoLayout = findViewById(R.id.videoLayout)
+        status = findViewById(R.id.status)
+        btnStream = findViewById(R.id.btnStream)
+
+        bindPtz(findViewById(R.id.btnUp), "up")
+        bindPtz(findViewById(R.id.btnDown), "down")
+        bindPtz(findViewById(R.id.btnLeft), "left")
+        bindPtz(findViewById(R.id.btnRight), "right")
+
+        btnStream.setOnClickListener {
+            prefs.useMain = !prefs.useMain
+            updateStreamLabel()
+            restartPlayback()
+        }
+        findViewById<Button>(R.id.btnShot).setOnClickListener { takeScreenshot() }
+        findViewById<Button>(R.id.btnSettings).setOnClickListener { showSettings() }
+
+        updateStreamLabel()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        hideSystemBars()
+        active = true
+        startPlayback()
+    }
+
+    override fun onStop() {
+        active = false
+        stopPlayback()
+        super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    // ───────────────────────── 영상 ─────────────────────────
+
+    private fun startPlayback() {
+        if (player != null) return
+        val vlc = LibVLC(
+            this, arrayListOf(
+                "--rtsp-tcp",          // TCP로 받기 (안정적)
+                "--no-audio",          // 지금 카메라는 오디오 없음
+                "--drop-late-frames",
+                "--skip-frames",
+            )
+        )
+        val mp = MediaPlayer(vlc)
+        // 마지막 true = TextureView 사용 → 스크린샷 가능
+        mp.attachViews(videoLayout, null, false, true)
+        mp.setEventListener(object : MediaPlayer.EventListener {
+            override fun onEvent(event: MediaPlayer.Event) {
+                when (event.type) {
+                    MediaPlayer.Event.Playing -> {
+                        playing = true
+                        ui.removeCallbacks(watchdog)
+                        showStatus(null)
+                    }
+                    MediaPlayer.Event.EncounteredError,
+                    MediaPlayer.Event.EndReached -> {
+                        playing = false
+                        scheduleReconnect("연결이 끊겼어요. 다시 연결하는 중…")
+                    }
+                }
+            }
+        })
+
+        val media = Media(vlc, Uri.parse(prefs.rtspUrl()))
+        media.setHWDecoderEnabled(true, false)   // 하드웨어 디코딩 = H.265 부드럽게
+        media.addOption(":network-caching=${prefs.cachingMs}")
+        media.addOption(":clock-jitter=0")
+        media.addOption(":clock-synchro=0")
+        mp.media = media
+        media.release()
+
+        libVlc = vlc
+        player = mp
+        playing = false
+        showStatus("연결 중… ${prefs.host}")
+        mp.play()
+
+        // 10초 안에 영상이 안 나오면 다시 시도
+        ui.removeCallbacks(watchdog)
+        ui.postDelayed(watchdog, 10_000)
+    }
+
+    private fun stopPlayback() {
+        ui.removeCallbacks(reconnect)
+        ui.removeCallbacks(watchdog)
+        player?.let {
+            it.setEventListener(null)
+            it.stop()
+            it.detachViews()
+            it.release()
+        }
+        libVlc?.release()
+        player = null
+        libVlc = null
+        playing = false
+    }
+
+    private fun restartPlayback() {
+        stopPlayback()
+        if (active) startPlayback()
+    }
+
+    private val reconnect = Runnable { if (active) restartPlayback() }
+
+    private val watchdog = Runnable {
+        if (active && !playing) scheduleReconnect("카메라 응답이 없어요. 다시 연결하는 중…")
+    }
+
+    private fun scheduleReconnect(msg: String) {
+        if (!active) return
+        showStatus(msg)
+        ui.removeCallbacks(reconnect)
+        ui.postDelayed(reconnect, 2_000)
+    }
+
+    private fun updateStreamLabel() {
+        btnStream.text = if (prefs.useMain) "고화질" else "저지연"
+    }
+
+    // ───────────────────────── 조종 (PTZ) ─────────────────────────
+
+    /** 짧게 누르면 1번, 꾹 누르고 있으면 계속 이동 */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun bindPtz(button: View, dir: String) {
+        val repeat = object : Runnable {
+            override fun run() {
+                sendPtz(dir)
+                ui.postDelayed(this, REPEAT_MS)
+            }
+        }
+        button.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    sendPtz(dir)
+                    ui.postDelayed(repeat, HOLD_DELAY_MS)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    ui.removeCallbacks(repeat)
+                    if (e.actionMasked == MotionEvent.ACTION_UP) v.performClick()
+                }
+            }
+            true
+        }
+    }
+
+    private fun sendPtz(dir: String) {
+        if (!ptzInFlight.compareAndSet(false, true)) return
+        val realDir = when (dir) {
+            "left" -> if (prefs.invertPan) "right" else "left"
+            "right" -> if (prefs.invertPan) "left" else "right"
+            "up" -> if (prefs.invertTilt) "down" else "up"
+            "down" -> if (prefs.invertTilt) "up" else "down"
+            else -> return
+        }
+        val req = Request.Builder().url(prefs.ptzUrl(realDir, prefs.steps)).build()
+        http.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                ptzInFlight.set(false)
+                ui.post { toast("조종 실패: 카메라에 연결할 수 없어요") }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val ok = response.isSuccessful
+                response.close()
+                ptzInFlight.set(false)
+                if (!ok) ui.post { toast("조종 실패 (HTTP ${response.code})") }
+            }
+        })
+    }
+
+    // ───────────────────────── 스크린샷 ─────────────────────────
+
+    private fun takeScreenshot() {
+        val tv = findTextureView(videoLayout)
+        val bmp = tv?.bitmap
+        if (!playing || bmp == null) {
+            toast("영상이 나올 때 찍을 수 있어요")
+            return
+        }
+        Thread {
+            val ok = saveToGallery(bmp)
+            ui.post { toast(if (ok) "사진첩(Pictures/HomeCam)에 저장했어요" else "저장 실패") }
+        }.start()
+    }
+
+    private fun findTextureView(v: View): TextureView? {
+        if (v is TextureView) return v
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) findTextureView(v.getChildAt(i))?.let { return it }
+        }
+        return null
+    }
+
+    private fun saveToGallery(bmp: Bitmap): Boolean = try {
+        val name = "HomeCam_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/HomeCam")
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        uri != null && contentResolver.openOutputStream(uri)!!.use {
+            bmp.compress(Bitmap.CompressFormat.JPEG, 92, it)
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    // ───────────────────────── 설정 ─────────────────────────
+
+    private fun showSettings() {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        fun field(label: String, value: String, number: Boolean): EditText {
+            box.addView(TextView(this).apply { text = label })
+            return EditText(this).apply {
+                setText(value)
+                inputType = if (number) InputType.TYPE_CLASS_NUMBER
+                else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                box.addView(this)
+            }
+        }
+        val host = field("카메라 IP", prefs.host, false)
+        val rtsp = field("RTSP 포트 (영상)", prefs.rtspPort.toString(), true)
+        val ptz = field("PTZ 포트 (조종)", prefs.ptzPort.toString(), true)
+        val steps = field("한 번에 움직일 양 (1~50)", prefs.steps.toString(), true)
+        val caching = field("영상 버퍼 ms (낮을수록 저지연, 끊기면 300~500)", prefs.cachingMs.toString(), true)
+        val invPan = CheckBox(this).apply { text = "좌우 반전"; isChecked = prefs.invertPan; box.addView(this) }
+        val invTilt = CheckBox(this).apply { text = "상하 반전"; isChecked = prefs.invertTilt; box.addView(this) }
+
+        AlertDialog.Builder(this)
+            .setTitle("설정")
+            .setView(box)
+            .setPositiveButton("저장") { _, _ ->
+                prefs.host = host.text.toString().ifBlank { prefs.host }
+                rtsp.text.toString().toIntOrNull()?.let { prefs.rtspPort = it }
+                ptz.text.toString().toIntOrNull()?.let { prefs.ptzPort = it }
+                steps.text.toString().toIntOrNull()?.let { prefs.steps = it }
+                caching.text.toString().toIntOrNull()?.let { prefs.cachingMs = it }
+                prefs.invertPan = invPan.isChecked
+                prefs.invertTilt = invTilt.isChecked
+                restartPlayback()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    // ───────────────────────── 기타 ─────────────────────────
+
+    private fun showStatus(msg: String?) = ui.post {
+        status.text = msg ?: ""
+        status.visibility = if (msg == null) View.GONE else View.VISIBLE
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    @Suppress("DEPRECATION")
+    private fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
+        }
+    }
+
+    companion object {
+        /** 꾹 누를 때 첫 반복까지 기다리는 시간 */
+        private const val HOLD_DELAY_MS = 400L
+        /** 꾹 누르고 있을 때 명령 간격 */
+        private const val REPEAT_MS = 300L
+    }
+}
