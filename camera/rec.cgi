@@ -2,6 +2,7 @@
 # Recording control for the 홈캠 app and Home Assistant (busybox httpd, port 8081).
 #   rec.cgi                 -> status JSON
 #   rec.cgi?mode=off|sd|ha  -> choose where recording happens (camrtsp reads it within 5 s)
+#   rec.cgi?stop            -> end Home Assistant's recording (drops its RTSP session)
 CONF=/mnt/data/etc/record.conf
 FLAG=/tmp/rec_on
 STATUS=/tmp/rec_status
@@ -16,6 +17,7 @@ for kv in $QUERY_STRING; do
     case "$key" in
         mode) case "$val" in off|sd|ha) MODE="$val" ;; esac ;;
         list) LIST=1 ;;
+        stop) touch /tmp/rec_kick ;;
     esac
 done
 IFS="$OLD_IFS"

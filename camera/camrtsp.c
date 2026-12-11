@@ -756,7 +756,11 @@ int main(int argc, char **argv)
             }
         }
         {   /* Home Assistant pulling the stream? (red icon in "ha" recording mode) */
+            int kick = access("/tmp/rec_kick", F_OK) == 0;   /* rec.cgi?stop: end HA's recording */
+            if (kick) unlink("/tmp/rec_kick");
             int ha = 0;
+            for (int i = 0; i < MAX_CLIENTS && kick; i++)
+                if (g_clients[i].used && g_clients[i].ffmpeg) { g_clients[i].dead = 1; LOG("rec: stop, dropping ffmpeg client %d", i); }
             for (int i = 0; i < MAX_CLIENTS; i++)
                 if (g_clients[i].used && !g_clients[i].dead && g_clients[i].playing && g_clients[i].ffmpeg) ha = 1;
             g_ha_streaming = ha;
