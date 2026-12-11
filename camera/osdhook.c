@@ -165,7 +165,8 @@ static void tweak_upd(u32 *a)
             y[r * 420 + x] = b[0];
             if (!(r & 1)) { uv[(r / 2) * 420 + (x & ~1)] = b[1]; uv[(r / 2) * 420 + (x | 1)] = b[2]; }
         }
-}#define tweak_MI_OSD_CreateYuvWidget     tweak_none
+}
+#define tweak_MI_OSD_CreateYuvWidget     tweak_none
 #define tweak_MI_OSD_UpdateYuvWidget     tweak_upd
 #define tweak_MI_OSD_CreateRectWidgetEx  tweak_rect
 #define tweak_MI_OSD_UpdateRectWidget    tweak_none
