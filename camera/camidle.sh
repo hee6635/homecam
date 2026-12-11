@@ -7,8 +7,11 @@ CTL=/mnt/data/bin/camctl.sh
 last_seen=$(cut -d. -f1 /proc/uptime)
 acted=0
 cal=0
+lk=0
 while :; do
     sleep 3
+    # a move lock held for over 30 s is stale (its shell was killed): remove it
+    if [ -d /tmp/motor/lock ]; then lk=$((lk + 1)); [ $lk -ge 10 ] && { rmdir /tmp/motor/lock; lk=0; }; else lk=0; fi
     # motord --calibrate (ptz_autostart.sh) takes about 25 s; then set the position and go home
     if [ -f /tmp/motor/calibrating ]; then
         cal=$((cal + 1))

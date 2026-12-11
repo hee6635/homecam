@@ -28,10 +28,13 @@ case "$DIR" in
 esac
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 if [ -z "$DIR" ]; then echo '{"ok":false,"error":"bad dir"}'; exit 0; fi
+# busy moving: answer at once, no shell left waiting
+if [ -d /tmp/motor/lock ]; then echo '{"ok":false,"error":"busy"}'; exit 0; fi
 if ! pidof motord >/dev/null; then echo '{"ok":false,"error":"motord not running"}'; exit 0; fi
 /mnt/data/bin/camctl.sh move "$DIR" "$STEPS"
 case $? in
     0) read H V < /tmp/motor/pos; echo "{\"ok\":true,\"h\":$H,\"v\":$V}" ;;
     2) echo '{"ok":false,"error":"calibrating"}' ;;
+    3) echo '{"ok":false,"error":"busy"}' ;;
     *) echo '{"ok":false,"error":"move failed"}' ;;
 esac

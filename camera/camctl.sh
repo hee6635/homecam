@@ -85,7 +85,11 @@ case "$1" in
             down)  dh=0; dv=$((-s)) ;;
             *) exit 1 ;;
         esac
-        lock; read_pos; move_to $((H + dh)) $((V + dv)); unlock ;;
+        # joystick: if a move is still running, drop this one instead of waiting. Waiting requests
+        # piled up (kids holding the joystick on several phones) until memory ran out and the
+        # hardware watchdog rebooted the camera.
+        mkdir /tmp/motor/lock 2>/dev/null || exit 3
+        read_pos; move_to $((H + dh)) $((V + dv)); unlock ;;
     goto)
         [ -f /tmp/motor/calibrating ] && exit 2
         lock; move_to "${2:-0}" "${3:-0}"; unlock ;;
