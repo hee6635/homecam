@@ -8,7 +8,7 @@
 # /tmp/motor/status after each move), so no command is lost and the position stays right.
 #
 #   camctl.sh move left|right|up|down STEPS     relative move (the app's joystick)
-#   camctl.sh goto H V | home | savehome
+#   camctl.sh goto H V | home | savehome | savesleep | gosleeppos
 #   camctl.sh sleep | wake                      park at the ceiling and pause recording / back home
 #   camctl.sh led off|orange|blue               status LED (kept in cam.conf, applied at boot)
 #   camctl.sh calibrated                        camidle.sh calls it once motord --calibrate has finished
@@ -21,14 +21,13 @@ ST=/tmp/motor/status
 # 0 0 at 86 / 20 steps from the far ends). Going past an end stop loses steps, so stay inside.
 HMIN=-54; HMAX=73
 VMIN=-15; VMAX=20
-SLEEP_V=20          # parked: looking at the ceiling (the lens cannot turn into the body)
 
-home_h=0; home_v=0; idle_mode=none; idle_delay=120; led=orange
+home_h=0; home_v=0; sleep_h=0; sleep_v=20; idle_mode=none; idle_delay=120; led=orange
 [ -f "$CONF" ] && . "$CONF"
 
 save_conf() {
-    printf 'home_h=%s\nhome_v=%s\nidle_mode=%s\nidle_delay=%s\nled=%s\n' \
-        "$home_h" "$home_v" "$idle_mode" "$idle_delay" "$led" > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+    printf 'home_h=%s\nhome_v=%s\nsleep_h=%s\nsleep_v=%s\nidle_mode=%s\nidle_delay=%s\nled=%s\n' \
+        "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_delay" "$led" > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
 }
 
 read_pos() { H=0; V=0; [ -f "$POS" ] && read H V < "$POS"; H=${H:-0}; V=${V:-0}; }
@@ -95,10 +94,15 @@ case "$1" in
         lock; move_to "$home_h" "$home_v"; unlock ;;
     savehome)
         read_pos; home_h=$H; home_v=$V; save_conf ;;
+    savesleep)  # where to turn when going to sleep (default: the ceiling; the lens cannot turn into the body)
+        read_pos; sleep_h=$H; sleep_v=$V; save_conf ;;
+    gosleeppos)
+        [ -f /tmp/motor/calibrating ] && exit 2
+        lock; move_to "$sleep_h" "$sleep_v"; unlock ;;
     sleep)
         touch /tmp/cam_sleep
         [ -f /tmp/motor/calibrating ] && exit 0
-        lock; move_to 0 $SLEEP_V; unlock ;;
+        lock; move_to "$sleep_h" "$sleep_v"; unlock ;;
     wake)
         rm -f /tmp/cam_sleep
         [ -f /tmp/motor/calibrating ] && exit 0
@@ -121,8 +125,8 @@ case "$1" in
         sl=false; [ -f /tmp/cam_sleep ] && sl=true
         ca=false; [ -f /tmp/motor/calibrating ] && ca=true
         vw=0; [ -f /tmp/viewers ] && read vw < /tmp/viewers
-        printf '{"h":%s,"v":%s,"home_h":%s,"home_v":%s,"idle":"%s","delay":%s,"led":"%s","sleep":%s,"calibrating":%s,"viewers":%s}\n' \
-            "$H" "$V" "$home_h" "$home_v" "$idle_mode" "$idle_delay" "$led" "$sl" "$ca" "${vw:-0}" ;;
+        printf '{"h":%s,"v":%s,"home_h":%s,"home_v":%s,"sleep_h":%s,"sleep_v":%s,"idle":"%s","delay":%s,"led":"%s","sleep":%s,"calibrating":%s,"viewers":%s}\n' \
+            "$H" "$V" "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_delay" "$led" "$sl" "$ca" "${vw:-0}" ;;
     *)
         echo "usage: $0 move|goto|home|savehome|sleep|wake|led|idle|json" >&2; exit 1 ;;
 esac

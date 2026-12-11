@@ -483,13 +483,20 @@ class MainActivity : Activity() {
     private fun showPresetMenu() {
         AlertDialog.Builder(this)
             .setTitle("프리셋 위치")
-            .setItems(arrayOf("기본 위치로 이동", "지금 위치를 기본 위치로 저장")) { _, which ->
-                if (which == 0) {
-                    toast("기본 위치로 돌아가는 중…")
-                    camCall("home") { if (it == null) toast("카메라에 못 보냈어요") }
-                } else {
-                    camCall("savehome") {
+            .setItems(arrayOf(
+                "기본 위치로 이동",
+                "지금 위치를 기본 위치로 저장",
+                "절전 위치로 이동 (미리 보기)",
+                "지금 위치를 절전 위치로 저장",
+            )) { _, which ->
+                when (which) {
+                    0 -> { toast("기본 위치로 돌아가는 중…"); camCall("home") { if (it == null) toast("카메라에 못 보냈어요") } }
+                    1 -> camCall("savehome") {
                         toast(if (it != null) "지금 위치를 기본 위치로 저장했어요" else "카메라에 못 보냈어요")
+                    }
+                    2 -> { toast("절전 위치로 가는 중…"); camCall("gosleeppos") { if (it == null) toast("카메라에 못 보냈어요") } }
+                    else -> camCall("savesleep") {
+                        toast(if (it != null) "지금 위치를 절전 위치로 저장했어요 (절전할 때 여기로 돌아가요)" else "카메라에 못 보냈어요")
                     }
                 }
             }
@@ -814,12 +821,12 @@ class MainActivity : Activity() {
         val idleModes = listOf(
             "none" to "그대로 두기",
             "home" to "기본 위치로 돌아가기",
-            "sleep" to "절전: 천장을 보고 녹화 멈춤 (앱을 열면 다시 깨어남)",
+            "sleep" to "절전: 절전 위치로 돌리고 녹화 멈춤 (앱을 열면 다시 깨어남)",
         )
         val idleButtons = radios("화면을 안 볼 때 (홈어시스턴트는 '보는 중'으로 안 침)", idleModes)
         val idleDelay = field("얼마나 지나면 (초, 10 이상)", "120", true)
         box.addView(TextView(this).apply {
-            text = "기본 위치는 '프리셋 위치' 버튼에서 저장해요"
+            text = "기본 위치와 절전 위치는 '프리셋 위치' 버튼에서 저장해요 (절전 위치 처음 값: 천장)"
             setTextColor(0xFF8A97A8.toInt())
         })
         val ledModes = listOf("off" to "끔", "orange" to "주황", "blue" to "파랑")
