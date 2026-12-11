@@ -28,6 +28,7 @@
 #define RING_SIZE     (1024 * 1024)  /* ~4 s of mainstream at 2 Mbps */
 #define FRAME_MAX     (512 * 1024)
 static int SEG_SECONDS = 300;        /* env REC_SEG_SECONDS overrides (testing) */
+static int REC_AUDIO = 1;            /* env REC_NO_AUDIO=1 records video only */
 static int MIN_FREE_MB = 400;        /* keep at least this much free ... (env REC_MIN_FREE_MB) */
 #define MIN_FREE_PCT  5              /* ... and this share of the card */
 
@@ -198,10 +199,10 @@ static void write_init(void)
     u32(&b, 0); u32(&b, 0); u32(&b, 1000); u32(&b, 0); u32(&b, 0x10000); u16(&b, 0x100); zeros(&b, 10);
     static const uint32_t mx[9] = { 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000 };
     for (int i = 0; i < 9; i++) u32(&b, mx[i]);
-    zeros(&b, 24); u32(&b, 3);
+    zeros(&b, 24); u32(&b, REC_AUDIO ? 3 : 2);
     box_close(&b, mvhd);
 
-    for (int tr = 1; tr <= 2; tr++) {
+    for (int tr = 1; tr <= 1 + REC_AUDIO; tr++) {
         int video = tr == 1;
         int trak = box_open(&b, "trak");
         int tkhd = fbox_open(&b, "tkhd", 0, 3);
@@ -250,7 +251,7 @@ static void write_init(void)
         box_close(&b, stbl); box_close(&b, minf); box_close(&b, mdia); box_close(&b, trak);
     }
     int mvex = box_open(&b, "mvex");
-    for (int tr = 1; tr <= 2; tr++) {
+    for (int tr = 1; tr <= 1 + REC_AUDIO; tr++) {
         int trex = fbox_open(&b, "trex", 0, 0);
         u32(&b, tr); u32(&b, 1); u32(&b, 0); u32(&b, 0); u32(&b, 0);
         box_close(&b, trex);
@@ -368,7 +369,7 @@ static void add_video(const uint8_t *d, int n, int key, uint64_t us)
 
 static void add_audio(const uint8_t *d, int n, uint64_t us)
 {
-    if (!W.fp || !W.nvs || us < W.t0) return;
+    if (!REC_AUDIO || !W.fp || !W.nvs || us < W.t0) return;
     if (!W.a_started) { W.a_next = (us - W.t0) * 8 / 1000; W.a_started = 1; }
     if (W.nas == W.cas) { W.cas = W.cas ? W.cas * 2 : 64; W.as = realloc(W.as, W.cas * sizeof *W.as); }
     struct asample *s = &W.as[W.nas++];
@@ -546,6 +547,7 @@ static void rec_start(void)
 {
     const char *e;
     if ((e = getenv("REC_SEG_SECONDS")) && atoi(e) > 0) SEG_SECONDS = atoi(e);
+    if ((e = getenv("REC_NO_AUDIO")) && atoi(e)) REC_AUDIO = 0;
     if ((e = getenv("REC_MIN_FREE_MB")) && atoi(e) >= 0) MIN_FREE_MB = atoi(e);
     pthread_t th;
     if (pthread_create(&th, NULL, rec_thread, NULL) != 0) LOG("recorder: thread failed");
