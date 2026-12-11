@@ -126,11 +126,32 @@ static void tweak_rect(u32 *a)
     static unsigned char col[4];
     unsigned char *p = (unsigned char *)(uintptr_t)a[3];
     memcpy(col, p, 4);
-    col[0] = 0x80;
+    col[0] = 0x10;
     a[3] = (u32)(uintptr_t)col;
+}
+static void probe_getters(void)
+{
+    static const char *names[] = { "MI_OSD_GetAlphaConfig", "MI_OSD_GetColorKeyConfig",
+                                    "MI_OSD_GetPalette", "MI_OSD_GetInvertColor" };
+    for (int n = 0; n < 4; n++) {
+        fn8 f = (fn8)dlsym(RTLD_DEFAULT, names[n]);
+        if (!f) { logf_("%s: not found\n", names[n]); continue; }
+        for (int chn = 0; chn < 4; chn += 3) {
+            static u32 buf[2048];
+            for (int i = 0; i < 2048; i++) buf[i] = 0xa5a5a5a5;
+            int r = f(chn, (u32)(uintptr_t)buf, 0, 0, 0, 0, 0, 0);
+            int last = -1;
+            for (int i = 0; i < 2048; i++) if (buf[i] != 0xa5a5a5a5) last = i;
+            logf_("%s(chn=%d, buf) -> %d, words changed up to %d:\n ", names[n], chn, r, last);
+            for (int i = 0; i <= last && i < 64; i++) logf_(" %08x", buf[i]);
+            logf_("\n");
+        }
+    }
 }
 static void tweak_upd(u32 *a)
 {
+    static int probed;
+    if (!probed) { probed = 1; probe_getters(); }
     if (a[4] != 420 || a[5] != 48) return;
     unsigned char *y = (unsigned char *)(uintptr_t)a[1];
     for (int r = 0; r < 48; r++)
