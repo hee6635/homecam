@@ -3,10 +3,11 @@
  *
  * Mode comes from /mnt/data/etc/record.conf ("mode=off|sd|ha", written by
  * cgi-bin/rec.cgi). In "sd" mode the mainstream video and the microphone are
- * written as fragmented MP4 (H.265 'hvc1' + G.711 A-law 'alaw'), one file per
+ * written as fragmented MP4 (H.265 'hvc1' + FLAC sound decoded from the A-law mic), one file per
  * 5 minutes:   /mnt/sdcard/record/YYYYMMDD/HH-MM-SS.mp4
  * Fragments are one GOP (1 s) long, so a power cut loses at most a second.
- * When free space gets low the oldest files are deleted first.
+ * When free space gets low the oldest files are deleted first. The card must be FAT32
+ * (the kernel has no exFAT); it is mounted on first use and dropped when pulled out.
  *
  * /tmp/rec_on exists while recording (osdhook.so turns the icon red); in "ha"
  * mode Home Assistant sets it itself through rec.cgi. Status for rec.cgi is
@@ -575,6 +576,12 @@ static void *rec_thread(void *arg)
             last_check = now;
             mode = read_mode();
             int mounted = sd_mounted();
+            if (mounted && access("/dev/mmcblk0", F_OK) && !getenv("REC_TEST_NOCARD")) {   /* card pulled out */
+                if (W.fp) { fclose(W.fp); W.fp = NULL; W.nvs = W.nas = 0; W.vdata.n = W.adata.n = 0; }
+                umount2(SD_MOUNT, MNT_DETACH);
+                LOG("recorder: card removed, unmounted " SD_MOUNT);
+                mounted = 0;
+            }
             if (!mounted && mode == REC_SD) mounted = try_mount();
             struct tm tm;
             localtime_r(&now, &tm);
