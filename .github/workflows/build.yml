@@ -43,7 +43,7 @@ jobs:
 
       - name: Verify signature
         run: |
-          "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -n1)/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk | grep -i "subject"
+          "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -n1)/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk | grep "certificate DN"
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk HomeCam.apk
