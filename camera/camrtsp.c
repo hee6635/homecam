@@ -11,7 +11,8 @@
  * - Slow TCP viewers drop whole frames up to the next IDR instead of building lag.
  *
  * Camera libraries (libev, libshbf, libshbfev) are loaded with dlopen at run time.
- * Usage: camrtsp [-p port] [-v]      URLs: rtsp://cam:port/mainstream, /substream
+ * Audio: the microphone (G.711 A-law, 8 kHz) is offered as a second track (PCMA, PT 8).
+ * Usage: camrtsp [-p port] [-v] [-n]  (-n: no audio)   URLs: rtsp://cam:port/mainstream, /substream
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -40,6 +41,7 @@
 #define HDR_SIZE 0x20           /* shbf frame header in front of the H.265 data */
 
 static int g_verbose = 0;
+static int g_audio = 1;      /* offer the microphone track (-n disables) */
 #define LOG(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
 #define DBG(...) do { if (g_verbose) LOG(__VA_ARGS__); } while (0)
 
@@ -88,6 +90,9 @@ static void load_libs(void)
     *(void **)&p_shbfev_rcv_send_message = need_sym(l_shbfev, "shbfev_rcv_send_message");
 }
 
+/* presentation clock in µs: arrival-anchored, advanced by the encoder's capture-time steps */
+struct capclock { uint32_t last_cap; int have; uint64_t ts_us; };
+
 /* ---- streams ---- */
 struct stream {
     const char *shbf_path;
@@ -99,9 +104,7 @@ struct stream {
     int last_frame_no;
     unsigned long frames;
     time_t last_frame_time;
-    uint32_t last_cap_us;
-    int have_cap;
-    uint64_t ts_us;          /* continuous presentation clock in microseconds */
+    struct capclock clock;
 };
 static struct stream g_streams[2] = {
     {.shbf_path = "/run/video_mainstream", .id = 0, .last_frame_no = -1},
@@ -109,22 +112,28 @@ static struct stream g_streams[2] = {
 };
 
 /* ---- clients ---- */
+#define TRACK_VIDEO 0
+#define TRACK_AUDIO 1
+struct track {
+    int setup;
+    int ch;                      /* interleaved RTP channel (RTCP = ch+1) */
+    struct sockaddr_in udp_rtp, udp_rtcp;
+    uint16_t seq;
+    uint32_t ssrc, ts_off;
+    uint32_t pkts, octets;
+    time_t last_rtcp;
+};
 struct client {
     int used, dead, closing;
     int fd;
     int stream;
     int playing;
     int tcp;
-    int ch;                      /* interleaved RTP channel (RTCP = ch+1) */
-    int udp_fd;                  /* UDP mode: one socket for RTP and RTCP */
-    struct sockaddr_in udp_rtp, udp_rtcp;
+    struct track tr[2];          /* video (H.265, PT 96) and audio (PCMA, PT 8) */
+    int udp_fd;                  /* UDP mode: one socket for all tracks */
     int udp_port;                /* our local port */
-    uint16_t seq;
-    uint32_t ssrc, ts_off;
-    uint32_t pkts, octets;
-    uint32_t last_ts;
     int wait_idr;
-    time_t last_rtcp, last_seen;
+    time_t last_seen;
     char session[20];
     char rbuf[RBUF_SIZE];
     int rlen;
@@ -187,37 +196,38 @@ static void request_idr(struct stream *s)
 }
 
 /* ---- RTP / RTCP ---- */
-static int send_packet(struct client *c, int rtcp, const uint8_t *pkt, int len)
+static int send_packet(struct client *c, int ti, int rtcp, const uint8_t *pkt, int len)
 {
+    struct track *t = &c->tr[ti];
     if (c->tcp) {
-        uint8_t h[4] = {'$', (uint8_t)(c->ch + rtcp), (uint8_t)(len >> 8), (uint8_t)len};
+        uint8_t h[4] = {'$', (uint8_t)(t->ch + rtcp), (uint8_t)(len >> 8), (uint8_t)len};
         if (c->olen + 4 + len > OBUF_MAX) return -1;
         queue_bytes(c, h, 4);
         queue_bytes(c, pkt, len);
         return 0;
     }
-    const struct sockaddr_in *to = rtcp ? &c->udp_rtcp : &c->udp_rtp;
+    const struct sockaddr_in *to = rtcp ? &t->udp_rtcp : &t->udp_rtp;
     sendto(c->udp_fd, pkt, len, MSG_DONTWAIT, (const struct sockaddr *)to, sizeof *to);
     return 0;
 }
 
-static int rtp_out(struct client *c, const uint8_t *ph, int phlen, const uint8_t *pl, int pllen,
-                   uint32_t ts, int marker)
+static int rtp_out(struct client *c, int ti, int pt, const uint8_t *ph, int phlen, const uint8_t *pl,
+                   int pllen, uint32_t ts, int marker)
 {
+    struct track *tr = &c->tr[ti];
     uint8_t pkt[12 + 3 + RTP_MAX_PAYLOAD];
-    uint32_t t = ts + c->ts_off;
+    uint32_t t = ts + tr->ts_off;
     pkt[0] = 0x80;
-    pkt[1] = (uint8_t)(96 | (marker ? 0x80 : 0));
-    pkt[2] = (uint8_t)(c->seq >> 8); pkt[3] = (uint8_t)c->seq;
+    pkt[1] = (uint8_t)(pt | (marker ? 0x80 : 0));
+    pkt[2] = (uint8_t)(tr->seq >> 8); pkt[3] = (uint8_t)tr->seq;
     pkt[4] = (uint8_t)(t >> 24); pkt[5] = (uint8_t)(t >> 16); pkt[6] = (uint8_t)(t >> 8); pkt[7] = (uint8_t)t;
-    pkt[8] = (uint8_t)(c->ssrc >> 24); pkt[9] = (uint8_t)(c->ssrc >> 16); pkt[10] = (uint8_t)(c->ssrc >> 8); pkt[11] = (uint8_t)c->ssrc;
+    pkt[8] = (uint8_t)(tr->ssrc >> 24); pkt[9] = (uint8_t)(tr->ssrc >> 16); pkt[10] = (uint8_t)(tr->ssrc >> 8); pkt[11] = (uint8_t)tr->ssrc;
     if (phlen) memcpy(pkt + 12, ph, phlen);
     memcpy(pkt + 12 + phlen, pl, pllen);
-    if (send_packet(c, 0, pkt, 12 + phlen + pllen) < 0) return -1;
-    c->seq++;
-    c->pkts++;
-    c->octets += phlen + pllen;
-    c->last_ts = t;
+    if (send_packet(c, ti, 0, pkt, 12 + phlen + pllen) < 0) return -1;
+    tr->seq++;
+    tr->pkts++;
+    tr->octets += phlen + pllen;
     return 0;
 }
 
@@ -225,7 +235,7 @@ static int rtp_out(struct client *c, const uint8_t *ph, int phlen, const uint8_t
 static int send_nal(struct client *c, const uint8_t *nal, int len, uint32_t ts, int last)
 {
     if (len < 3) return 0;
-    if (len <= RTP_MAX_PAYLOAD) return rtp_out(c, NULL, 0, nal, len, ts, last);
+    if (len <= RTP_MAX_PAYLOAD) return rtp_out(c, TRACK_VIDEO, 96, NULL, 0, nal, len, ts, last);
     uint8_t type = (nal[0] >> 1) & 0x3f;
     uint8_t fu[3] = {(uint8_t)((nal[0] & 0x81) | (49 << 1)), nal[1], 0};
     const uint8_t *p = nal + 2;
@@ -234,26 +244,54 @@ static int send_nal(struct client *c, const uint8_t *nal, int len, uint32_t ts, 
         int n = left > RTP_MAX_PAYLOAD ? RTP_MAX_PAYLOAD : left;
         int end = (n == left);
         fu[2] = (uint8_t)((first ? 0x80 : 0) | (end ? 0x40 : 0) | type);
-        if (rtp_out(c, fu, 3, p, n, ts, last && end) < 0) return -1;
+        if (rtp_out(c, TRACK_VIDEO, 96, fu, 3, p, n, ts, last && end) < 0) return -1;
         p += n; left -= n; first = 0;
     }
     return 0;
 }
 
-static void send_rtcp_sr(struct client *c)
+/* RTP clock for a track from the monotonic clock: 90 kHz video, 8 kHz audio */
+static uint32_t rtp_clock(int ti, uint64_t us)
 {
+    return ti == TRACK_VIDEO ? (uint32_t)(us * 9 / 100) : (uint32_t)(us * 8 / 1000);
+}
+
+static void send_rtcp_sr(struct client *c, int ti)
+{
+    struct track *t = &c->tr[ti];
     struct timespec rt;
     clock_gettime(CLOCK_REALTIME, &rt);
     uint32_t ntp_hi = (uint32_t)rt.tv_sec + 2208988800u;
     uint32_t ntp_lo = (uint32_t)(((uint64_t)rt.tv_nsec << 32) / 1000000000ull);
-    uint32_t rtp_ts = (uint32_t)(now_us() * 9 / 100) + c->ts_off;
-    uint32_t v[6] = {c->ssrc, ntp_hi, ntp_lo, rtp_ts, c->pkts, c->octets};
+    uint32_t rtp_ts = rtp_clock(ti, now_us()) + t->ts_off;
+    uint32_t v[6] = {t->ssrc, ntp_hi, ntp_lo, rtp_ts, t->pkts, t->octets};
     uint8_t pkt[28] = {0x80, 200, 0, 6};
     for (int i = 0; i < 6; i++) {
         pkt[4 + i * 4] = (uint8_t)(v[i] >> 24); pkt[5 + i * 4] = (uint8_t)(v[i] >> 16);
         pkt[6 + i * 4] = (uint8_t)(v[i] >> 8);  pkt[7 + i * 4] = (uint8_t)v[i];
     }
-    send_packet(c, 1, pkt, sizeof pkt);
+    send_packet(c, ti, 1, pkt, sizeof pkt);
+}
+
+static void maybe_rtcp(struct client *c, int ti)
+{
+    time_t now = time(NULL);
+    if (now - c->tr[ti].last_rtcp >= 2) { c->tr[ti].last_rtcp = now; send_rtcp_sr(c, ti); }
+}
+
+static uint64_t capclock_step(struct capclock *k, uint32_t cap_us)
+{
+    uint64_t arrival = now_us();
+    uint32_t step = cap_us - k->last_cap;
+    if (!k->have || step == 0 || step > 2000000u) {
+        k->ts_us = arrival;
+    } else {
+        k->ts_us += step;
+        if (k->ts_us > arrival + 500000 || k->ts_us + 500000 < arrival) k->ts_us = arrival;  /* drift guard */
+    }
+    k->last_cap = cap_us;
+    k->have = 1;
+    return k->ts_us;
 }
 
 /* ---- H.265 helpers ---- */
@@ -318,8 +356,7 @@ static void send_frame(struct client *c, struct stream *s, const struct nalref *
             return;
         }
     }
-    time_t t = time(NULL);
-    if (t - c->last_rtcp >= 2) { c->last_rtcp = t; send_rtcp_sr(c); }
+    maybe_rtcp(c, TRACK_VIDEO);
 }
 
 /* ---- shbf callbacks (run on the libev thread) ---- */
@@ -337,18 +374,7 @@ static int on_video(int *user, void *buf)
     memcpy(&frame_no, base + 4, 4);
     memcpy(&cap_us, base + 8, 4);        /* encoder capture time in microseconds (wraps) */
     memcpy(&key_flag, base + 0x14, 4);
-    /* 90 kHz RTP clock from the capture time; fall back to arrival time on odd jumps */
-    uint64_t arrival = now_us();
-    uint32_t step = cap_us - s->last_cap_us;
-    if (!s->have_cap || step == 0 || step > 2000000u) {
-        s->ts_us = arrival;
-    } else {
-        s->ts_us += step;
-        if (s->ts_us > arrival + 500000 || s->ts_us + 500000 < arrival) s->ts_us = arrival;  /* drift guard */
-    }
-    s->last_cap_us = cap_us;
-    s->have_cap = 1;
-    uint32_t ts = (uint32_t)(s->ts_us * 9 / 100);
+    uint32_t ts = rtp_clock(TRACK_VIDEO, capclock_step(&s->clock, cap_us));
 
     if (g_verbose && s->frames < 8) {
         const uint32_t *w = (const uint32_t *)base;
@@ -376,7 +402,7 @@ static int on_video(int *user, void *buf)
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < MAX_CLIENTS; i++) {
         struct client *c = &g_clients[i];
-        if (!c->used || c->dead || !c->playing || c->stream != s->id) continue;
+        if (!c->used || c->dead || !c->playing || c->stream != s->id || !c->tr[TRACK_VIDEO].setup) continue;
         send_frame(c, s, nals, count, key, has_params, ts);
         if (c->tcp) flush_client(c);
     }
@@ -386,21 +412,33 @@ static int on_video(int *user, void *buf)
     return 0;
 }
 
-/* audio probe: log the first frames' header and payload start (-v) */
+/* microphone: G.711 A-law 8 kHz mono, 320-byte (40 ms) frames, capture time (µs) at +0x10 */
 static unsigned long g_audio_frames;
+static struct capclock g_audio_clock;
 static int on_audio(int *user, void *buf)
 {
     (void)user;
     if (!buf) return -1;
     int size = p_shbf_get_size(buf);
-    if (g_verbose && g_audio_frames < 12 && size > HDR_SIZE) {
-        const uint32_t *w = (const uint32_t *)buf;
-        const uint8_t *d = (const uint8_t *)buf + HDR_SIZE;
-        LOG("audio len %d hdr %08x %08x %08x %08x %08x %08x %08x %08x data %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-            size - HDR_SIZE, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7],
-            d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]);
-    }
+    if (size <= HDR_SIZE || size - HDR_SIZE > RTP_MAX_PAYLOAD) { p_shbf_free(buf); return 0; }
+    const uint8_t *data = (const uint8_t *)buf + HDR_SIZE;
+    int len = size - HDR_SIZE;
+    uint32_t cap_us;
+    memcpy(&cap_us, (const uint8_t *)buf + 0x10, 4);
+    uint32_t ts = rtp_clock(TRACK_AUDIO, capclock_step(&g_audio_clock, cap_us));
     g_audio_frames++;
+
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        struct client *c = &g_clients[i];
+        if (!c->used || c->dead || !c->playing || !c->tr[TRACK_AUDIO].setup) continue;
+        if (c->tcp && c->olen + len + 32 > OBUF_MAX) continue;   /* backlogged: skip, never lag */
+        rtp_out(c, TRACK_AUDIO, 8, NULL, 0, data, len, ts, 0);
+        maybe_rtcp(c, TRACK_AUDIO);
+        if (c->tcp) flush_client(c);
+    }
+    pthread_mutex_unlock(&g_lock);
+
     p_shbf_free(buf);
     return 0;
 }
@@ -511,19 +549,23 @@ static void handle_request(struct client *c, char *req)
         snprintf(sdp, sizeof sdp,
                  "v=0\r\no=- %u 1 IN IP4 %s\r\ns=camrtsp\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\n"
                  "a=control:*\r\na=range:npt=0-\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H265/90000\r\n%s"
-                 "a=control:track1\r\n",
-                 rnd32() & 0xffff, inet_ntoa(me.sin_addr), fmtp);
+                 "a=control:track1\r\n%s",
+                 rnd32() & 0xffff, inet_ntoa(me.sin_addr), fmtp,
+                 g_audio ? "m=audio 0 RTP/AVP 8\r\na=rtpmap:8 PCMA/8000/1\r\na=ptime:40\r\na=control:track2\r\n" : "");
         snprintf(extra, sizeof extra, "Content-Base: %s/\r\nContent-Type: application/sdp\r\n", url);
         reply(c, cseq, "200 OK", extra, sdp);
     } else if (!strcmp(method, "SETUP")) {
         header_value(req, "Transport", tmp, sizeof tmp);
-        c->stream = url_stream(url);
+        int ti = strstr(url, "track2") ? TRACK_AUDIO : TRACK_VIDEO;
+        if (ti == TRACK_AUDIO && !g_audio) { reply(c, cseq, "404 Not Found", NULL, NULL); return; }
+        struct track *tr = &c->tr[ti];
+        if (ti == TRACK_VIDEO) c->stream = url_stream(url);
         if (!c->session[0]) snprintf(c->session, sizeof c->session, "%08X", rnd32());
         if (strstr(tmp, "RTP/AVP/TCP")) {
-            int a = 0, b = 1;
+            int a = ti * 2, b = a + 1;
             const char *il = strstr(tmp, "interleaved=");
             if (il) sscanf(il, "interleaved=%d-%d", &a, &b);
-            c->tcp = 1; c->ch = a;
+            c->tcp = 1; tr->ch = a; tr->setup = 1;
             snprintf(extra, sizeof extra, "Transport: RTP/AVP/TCP;unicast;interleaved=%d-%d\r\nSession: %s;timeout=60\r\n",
                      a, a + 1, c->session);
         } else {
@@ -544,8 +586,9 @@ static void handle_request(struct client *c, char *req)
                 getsockname(c->udp_fd, (struct sockaddr *)&me, &ml);
                 c->udp_port = ntohs(me.sin_port);
             }
-            c->udp_rtp = peer;  c->udp_rtp.sin_port = htons((uint16_t)a);
-            c->udp_rtcp = peer; c->udp_rtcp.sin_port = htons((uint16_t)b);
+            tr->udp_rtp = peer;  tr->udp_rtp.sin_port = htons((uint16_t)a);
+            tr->udp_rtcp = peer; tr->udp_rtcp.sin_port = htons((uint16_t)b);
+            tr->setup = 1;
             c->tcp = 0;
             snprintf(extra, sizeof extra,
                      "Transport: RTP/AVP;unicast;client_port=%d-%d;server_port=%d-%d\r\nSession: %s;timeout=60\r\n",
@@ -622,10 +665,11 @@ static void free_client(struct client *c)
 int main(int argc, char **argv)
 {
     int opt;
-    while ((opt = getopt(argc, argv, "p:v")) != -1) {
+    while ((opt = getopt(argc, argv, "p:vn")) != -1) {
+        if (opt == 'n') { g_audio = 0; continue; }
         if (opt == 'p') g_port = atoi(optarg);
         else if (opt == 'v') g_verbose = 1;
-        else { fprintf(stderr, "usage: %s [-p port] [-v]\n", argv[0]); return 1; }
+        else { fprintf(stderr, "usage: %s [-p port] [-v] [-n]\n", argv[0]); return 1; }
     }
     signal(SIGPIPE, SIG_IGN);
     load_libs();
@@ -690,7 +734,9 @@ int main(int argc, char **argv)
                     struct client *c = &g_clients[slot];
                     memset(c, 0, sizeof *c);
                     c->used = 1; c->fd = fd; c->udp_fd = -1; c->obuf = ob;
-                    c->ssrc = rnd32(); c->ts_off = rnd32(); c->seq = (uint16_t)rnd32();
+                    for (int t = 0; t < 2; t++) {
+                        c->tr[t].ssrc = rnd32(); c->tr[t].ts_off = rnd32(); c->tr[t].seq = (uint16_t)rnd32();
+                    }
                     c->last_seen = now;
                     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
                     int sndbuf = 128 * 1024;
