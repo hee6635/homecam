@@ -55,6 +55,11 @@
             android:text="서브" />
 
         <Button
+            android:id="@+id/btnSound"
+            style="@style/PillButton"
+            android:text="🔊" />
+
+        <Button
             android:id="@+id/btnClock"
             style="@style/PillButton"
             android:text="⏱" />

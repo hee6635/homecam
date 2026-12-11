@@ -46,6 +46,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("useMain", false)
         set(v) = sp.edit().putBoolean("useMain", v).apply()
 
+    /** true = 카메라 마이크 소리 재생, false = 소리 끔 (영상만) */
+    var soundOn: Boolean
+        get() = sp.getBoolean("soundOn", true)
+        set(v) = sp.edit().putBoolean("soundOn", v).apply()
+
     fun rtspUrl(): String =
         "rtsp://$host:$rtspPort/" + if (useMain) "mainstream" else "substream"
 

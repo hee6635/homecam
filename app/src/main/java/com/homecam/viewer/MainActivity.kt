@@ -47,6 +47,7 @@ class MainActivity : Activity() {
     private lateinit var videoLayout: VLCVideoLayout
     private lateinit var status: TextView
     private lateinit var btnStream: Button
+    private lateinit var btnSound: Button
     private lateinit var clock: TextView
     private val clockFmt = SimpleDateFormat("HH:mm:ss.SS", Locale.US)
 
@@ -89,6 +90,14 @@ class MainActivity : Activity() {
             updateStreamLabel()
             restartPlayback()
         }
+        btnSound = findViewById(R.id.btnSound)
+        btnSound.setOnClickListener {
+            prefs.soundOn = !prefs.soundOn
+            updateSoundLabel()
+            toast(if (prefs.soundOn) "소리 켬" else "소리 끔")
+            restartPlayback()   // 소리 끔 = 오디오 자체를 받지 않음 (지연 영향 없음)
+        }
+        updateSoundLabel()
         findViewById<Button>(R.id.btnClock).setOnClickListener { toggleClock() }
         findViewById<Button>(R.id.btnShot).setOnClickListener { takeScreenshot() }
         findViewById<Button>(R.id.btnSettings).setOnClickListener { showSettings() }
@@ -154,10 +163,11 @@ class MainActivity : Activity() {
     private fun startPlayback() {
         if (player != null) return
         val opts = arrayListOf(
-            "--no-audio",          // 지금 카메라는 오디오 없음
             "--drop-late-frames",
             "--skip-frames",
         )
+        // 소리 켬: 지연이 짧은 OpenSL ES 출력 사용 / 소리 끔: 오디오를 아예 받지 않음
+        opts += if (prefs.soundOn) "--aout=opensles" else "--no-audio"
         if (!prefs.useUdp) opts += "--rtsp-tcp"   // TCP = 안정적, UDP = 지연 짧음
         val vlc = LibVLC(this, opts)
         val mp = MediaPlayer(vlc)
@@ -230,6 +240,10 @@ class MainActivity : Activity() {
         showStatus(msg)
         ui.removeCallbacks(reconnect)
         ui.postDelayed(reconnect, 2_000)
+    }
+
+    private fun updateSoundLabel() {
+        btnSound.text = if (prefs.soundOn) "🔊" else "🔇"
     }
 
     private fun updateStreamLabel() {
