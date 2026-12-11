@@ -28,7 +28,9 @@ jobs:
           KS_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
           KS_PW: ${{ secrets.SIGNING_PASSWORD }}
         run: |
-          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/homecam.p12"
+          # 시크릿에 Windows 줄바꿈(CR/LF)이 섞여 있어도 동작하게 제거
+          KS_PW=$(printf '%s' "$KS_PW" | tr -d '\r\n')
+          printf '%s' "$KS_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/homecam.p12"
           ALIAS=$(keytool -list -keystore "$RUNNER_TEMP/homecam.p12" -storetype pkcs12 -storepass "$KS_PW" -v | sed -n 's/^Alias name: //p' | head -n1)
           echo "Key alias: $ALIAS"
           test -n "$ALIAS"
