@@ -123,11 +123,12 @@ static void extra_yuv(u32 *a, int calls)
 static void tweak_none(u32 *a) { (void)a; }
 static void tweak_rect(u32 *a)
 {
-    static unsigned char col[4];
-    unsigned char *p = (unsigned char *)(uintptr_t)a[3];
-    memcpy(col, p, 4);
-    col[0] = 0x10;
-    a[3] = (u32)(uintptr_t)col;
+    static u32 rect[2][4];
+    static int n;
+    u32 *r = rect[n++ & 1];
+    memcpy(r, (void *)(uintptr_t)a[2], 16);
+    r[2] = 2; r[3] = 2;              /* shrink the black box to 2x2 */
+    a[2] = (u32)(uintptr_t)r;
 }
 static void probe_getters(void)
 {
@@ -151,7 +152,7 @@ static void probe_getters(void)
 static void tweak_upd(u32 *a)
 {
     static int probed;
-    if (!probed) { probed = 1; probe_getters(); }
+    (void)probed;
     if (a[4] != 420 || a[5] != 48) return;
     unsigned char *y = (unsigned char *)(uintptr_t)a[1];
     for (int r = 0; r < 48; r++)
