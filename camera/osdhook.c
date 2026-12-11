@@ -1,7 +1,7 @@
 /*
  * osdhook.so - LD_PRELOAD shim for fetch_av that replaces the camera's
  * burned-in time stamp ("2026/12/11 23:02:46" on a black box with a Mi logo)
- * with a rounded pill:  [camera icon] 2026. 12. 11 (금) | 오후 11:02
+ * with a rounded pill:  [camera icon] 2026. 12. 11 (금) | 오후 11:02:46
  *
  * How the stock OSD works (learned with the probe build of this file):
  *   libboardav creates, per encoder channel (0 = mainstream, 3 = substream):
@@ -104,7 +104,7 @@ struct osd {
     int w, h;           /* widget size */
     unsigned char *buf; /* NV12, w*h*3/2 */
     u32 pos[2];
-    int last_min;       /* minute currently drawn */
+    long last_sec;      /* second currently drawn */
 };
 static struct osd g_osd[2];   /* 0 = mainstream (chn 0), 1 = substream (chn 3) */
 
@@ -114,7 +114,7 @@ static struct osd *osd_for_chn(u32 chn) { return chn == 0 ? &g_osd[0] : chn == 3
 static int make_text(u32 *out, const struct tm *tm)
 {
     static const u32 wd[7] = { 0xC77C, 0xC6D4, 0xD654, 0xC218, 0xBAA9, 0xAE08, 0xD1A0 };  /* 일월화수목금토 */
-    char date[40], hm[8];
+    char date[40], hm[12];
     int n = 0;
     out[n++] = 0xE000;
     snprintf(date, sizeof date, "%d. %d. %d (", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday);
@@ -126,7 +126,7 @@ static int make_text(u32 *out, const struct tm *tm)
     out[n++] = tm->tm_hour < 12 ? 0xC804 : 0xD6C4;       /* 전 / 후 */
     out[n++] = ' ';
     int h12 = tm->tm_hour % 12;
-    snprintf(hm, sizeof hm, "%d:%02d", h12 ? h12 : 12, tm->tm_min);
+    snprintf(hm, sizeof hm, "%d:%02d:%02d", h12 ? h12 : 12, tm->tm_min, tm->tm_sec);
     for (char *p = hm; *p; p++) out[n++] = (unsigned char)*p;
     return n;
 }
@@ -150,7 +150,7 @@ static int max_pill_width(const struct style *st)
 {
     struct tm tm = { 0 };
     int best = 0;
-    tm.tm_year = 2088 - 1900; tm.tm_mon = 11; tm.tm_mday = 28; tm.tm_hour = 22; tm.tm_min = 58;
+    tm.tm_year = 2088 - 1900; tm.tm_mon = 11; tm.tm_mday = 28; tm.tm_hour = 22; tm.tm_min = 58; tm.tm_sec = 58;
     for (int wd = 0; wd < 7; wd++)
         for (int pm = 0; pm < 2; pm++) {
             u32 t[64];
@@ -225,9 +225,8 @@ static void refresh(struct osd *o)
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
-    int m = tm.tm_year * 600000 + tm.tm_yday * 1440 + tm.tm_hour * 60 + tm.tm_min;
-    if (m == o->last_min) return;
-    o->last_min = m;
+    if ((long)now == o->last_sec) return;
+    o->last_sec = (long)now;
     draw(o, &tm);
 }
 
@@ -278,7 +277,7 @@ int MI_OSD_CreateYuvWidget(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a
     }
     o->pos[0] = o->st->x;
     o->pos[1] = o->st->y;
-    o->last_min = -1;
+    o->last_sec = -1;
     refresh(o);
     int r = real(a0, a1, (u32)(uintptr_t)o->buf, o->w * o->h * 3 / 2, (u32)(uintptr_t)o->pos, o->w, o->h, a7);
     if (r == 0 && a0) o->handle = *(u32 *)(uintptr_t)a0;
