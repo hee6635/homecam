@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 typedef uint32_t u32;
 typedef int (*fn8)(u32, u32, u32, u32, u32, u32, u32, u32);
@@ -96,6 +97,10 @@ static const struct style st_sub  = { 1,  8,  8, 20,  6,  7,  8,  4, 3, 0,  5,  
 #define Y_BG   40      /* pill background (dark gray) */
 #define Y_TEXT 235     /* white */
 #define Y_DIV  110     /* divider line */
+#define Y_RED  106     /* recording: icon turns red (BT.601 of 255,40,40) */
+#define U_RED  96
+#define V_RED  222
+#define REC_FLAG "/tmp/rec_on"   /* exists while something is recording */
 
 struct osd {
     const struct style *st;
@@ -173,7 +178,7 @@ static int inside_pill(int x, int y, int pw, int ph, int r)
     return ex * ex + ey * ey <= 4 * r * r;
 }
 
-static void draw(struct osd *o, const struct tm *tm)
+static void draw(struct osd *o, const struct tm *tm, int rec)
 {
     const struct style *st = o->st;
     const struct gset *gs = &g_set[st->set];
@@ -209,13 +214,24 @@ static void draw(struct osd *o, const struct tm *tm)
         }
         const struct glyph *g = find_glyph(gs, t[i]);
         if (!g) continue;
+        int red = rec && t[i] == 0xE000, yt = red ? Y_RED : Y_TEXT;
         for (int yy = 0; yy < gs->h; yy++)
             for (int xx = 0; xx < g->w; xx++) {
                 int a = g->a[yy * g->w + xx], px = x + xx, py = top + yy;
                 if (!a || px >= pw || py < 0 || py >= st->ph) continue;
                 unsigned char *d = &Y[py * W + px];
-                *d = (unsigned char)(*d + ((Y_TEXT - *d) * a + 127) / 255);
+                *d = (unsigned char)(*d + ((yt - *d) * a + 127) / 255);
             }
+        if (red)   /* colour: chroma per 2x2 block, by the strongest icon pixel in it */
+            for (int yy = 0; yy < gs->h; yy++)
+                for (int xx = 0; xx < g->w; xx++) {
+                    int a = g->a[yy * g->w + xx], px = x + xx, py = top + yy;
+                    if (!a || px >= pw || py < 0 || py >= st->ph) continue;
+                    unsigned char *u = &UV[(py / 2) * W + (px & ~1)], *v = u + 1;
+                    int cu = 128 + (U_RED - 128) * a / 255, cv = 128 + (V_RED - 128) * a / 255;
+                    if (abs(cu - 128) > abs(*u - 128)) *u = (unsigned char)cu;
+                    if (abs(cv - 128) > abs(*v - 128)) *v = (unsigned char)cv;
+                }
         x += g->w + (t[i] == 0xE000 ? st->icon_gap : st->track);
     }
 }
@@ -227,7 +243,7 @@ static void refresh(struct osd *o)
     localtime_r(&now, &tm);
     if ((long)now == o->last_sec) return;
     o->last_sec = (long)now;
-    draw(o, &tm);
+    draw(o, &tm, access(REC_FLAG, F_OK) == 0);
 }
 
 /* ───────────── hooks ───────────── */
