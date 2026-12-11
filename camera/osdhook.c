@@ -13,7 +13,6 @@
 #include <string.h>
 #include <stdarg.h>
 #include <pthread.h>
-#include <sys/uio.h>
 #include <unistd.h>
 
 typedef uint32_t u32;
@@ -36,10 +35,19 @@ static void logf_(const char *fmt, ...)
 }
 
 /* Safe read of our own memory: fails cleanly for bad pointers. */
+static int g_pipe[2] = { -1, -1 };
 static int peek(u32 addr, void *dst, size_t n)
 {
-    struct iovec l = { dst, n }, r = { (void *)(uintptr_t)addr, n };
-    return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)n;
+    /* write() from a bad pointer returns EFAULT instead of crashing */
+    if (g_pipe[0] < 0 && pipe(g_pipe) != 0) return 0;
+    unsigned char *d = dst;
+    while (n) {
+        size_t c = n > 4096 ? 4096 : n;
+        if (write(g_pipe[1], (void *)(uintptr_t)addr, c) != (ssize_t)c) return 0;
+        if (read(g_pipe[0], d, c) != (ssize_t)c) return 0;
+        d += c; addr += c; n -= c;
+    }
+    return 1;
 }
 
 static void dump_ptr(int i, u32 v, size_t n)
@@ -80,9 +88,9 @@ static void save_buf(const char *tag, u32 addr, size_t n)
         pthread_mutex_lock(&g_lk);                                              \
         int verbose = calls++ < 12;                                             \
         if (verbose) {                                                          \
-            logf_("%s #%d args %08x %08x %08x %08x %08x %08x\n", #name, calls,  \
-                  a0, a1, a2, a3, a4, a5);                                      \
-            for (int i = 0; i < 6; i++) dump_ptr(i, a[i], 96);                  \
+            logf_("%s #%d args %08x %08x %08x %08x %08x %08x %08x %08x\n", #name, calls, \
+                  a0, a1, a2, a3, a4, a5, a6, a7);                                      \
+            for (int i = 0; i < 8; i++) dump_ptr(i, a[i], 64);                  \
             extra_##name(a, calls);                                             \
         }                                                                       \
         pthread_mutex_unlock(&g_lk);                                            \
@@ -102,19 +110,12 @@ static void extra_none(u32 *a, int calls) { (void)a; (void)calls; }
  * targets (the pixel buffer is probably referenced from a struct). */
 static void extra_yuv(u32 *a, int calls)
 {
-    if (calls > 3) return;
-    for (int i = 0; i < 4; i++) {
-        u32 s[16];
-        if (a[i] < 0x10000 || !peek(a[i], s, sizeof s)) continue;
-        for (int k = 0; k < 16; k++) {
-            unsigned char t;
-            if (s[k] >= 0x10000 && peek(s[k], &t, 1)) {
-                char tag[32];
-                snprintf(tag, sizeof tag, "c%d_a%d_f%d", calls, i, k);
-                save_buf(tag, s[k], 65536);
-            }
-        }
-    }
+    /* Create: a2 = pixel buffer, a3 = size. Update: a1 = buffer, a2 = size */
+    char tag[32];
+    if (calls > 4) return;
+    snprintf(tag, sizeof tag, "n%d", calls);
+    if (a[3] > 0 && a[3] < 0x40000 && a[2] > 0x10000) save_buf(tag, a[2], a[3]);
+    if (a[2] > 0 && a[2] < 0x40000 && a[1] > 0x10000) save_buf(tag, a[1], a[2]);
 }
 
 #define extra_MI_OSD_CreateYuvWidget     extra_yuv
