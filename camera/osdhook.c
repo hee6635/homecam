@@ -1,0 +1,137 @@
+/*
+ * osdhook.so - LD_PRELOAD shim for fetch_av (probe build).
+ *
+ * Logs every MI_OSD_* call that libboardav makes (arguments and the
+ * memory behind pointer arguments) to /tmp/osdhook.log, then forwards
+ * the call unchanged. Used to learn the widget format before replacing
+ * the time stamp drawing.
+ */
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdarg.h>
+#include <pthread.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+typedef uint32_t u32;
+typedef int (*fn8)(u32, u32, u32, u32, u32, u32, u32, u32);
+
+static pthread_mutex_t g_lk = PTHREAD_MUTEX_INITIALIZER;
+static FILE *g_log;
+
+static void logf_(const char *fmt, ...)
+{
+    if (!g_log) {
+        g_log = fopen("/tmp/osdhook.log", "a");
+        if (!g_log) return;
+        setvbuf(g_log, NULL, _IOLBF, 0);
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(g_log, fmt, ap);
+    va_end(ap);
+}
+
+/* Safe read of our own memory: fails cleanly for bad pointers. */
+static int peek(u32 addr, void *dst, size_t n)
+{
+    struct iovec l = { dst, n }, r = { (void *)(uintptr_t)addr, n };
+    return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)n;
+}
+
+static void dump_ptr(int i, u32 v, size_t n)
+{
+    unsigned char b[256];
+    if (v < 0x10000 || n > sizeof b || !peek(v, b, n)) return;
+    logf_("    a%d@%08x:", i, v);
+    for (size_t k = 0; k < n; k++) logf_("%s%02x", (k % 32) ? " " : "\n      ", b[k]);
+    logf_("\n");
+}
+
+/* Dump a big buffer once to a file for offline inspection. */
+static void save_buf(const char *tag, u32 addr, size_t n)
+{
+    static unsigned char tmp[4096];
+    char path[96];
+    snprintf(path, sizeof path, "/tmp/osd_%s_%08x.bin", tag, addr);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    size_t done = 0;
+    while (done < n) {
+        size_t c = n - done > sizeof tmp ? sizeof tmp : n - done;
+        if (!peek(addr + done, tmp, c)) break;
+        fwrite(tmp, 1, c, f);
+        done += c;
+    }
+    fclose(f);
+    logf_("    saved %zu bytes -> %s\n", done, path);
+}
+
+#define HOOK(name)                                                              \
+    int name(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7)    \
+    {                                                                           \
+        static fn8 real;                                                        \
+        static int calls;                                                       \
+        if (!real) real = (fn8)dlsym(RTLD_NEXT, #name);                         \
+        u32 a[8] = { a0, a1, a2, a3, a4, a5, a6, a7 };                          \
+        pthread_mutex_lock(&g_lk);                                              \
+        int verbose = calls++ < 12;                                             \
+        if (verbose) {                                                          \
+            logf_("%s #%d args %08x %08x %08x %08x %08x %08x\n", #name, calls,  \
+                  a0, a1, a2, a3, a4, a5);                                      \
+            for (int i = 0; i < 6; i++) dump_ptr(i, a[i], 96);                  \
+            extra_##name(a, calls);                                             \
+        }                                                                       \
+        pthread_mutex_unlock(&g_lk);                                            \
+        int r = real ? real(a0, a1, a2, a3, a4, a5, a6, a7) : -1;               \
+        if (verbose) {                                                          \
+            pthread_mutex_lock(&g_lk);                                          \
+            logf_("  -> %d\n", r);                                              \
+            for (int i = 0; i < 4; i++) dump_ptr(i, a[i], 16);                  \
+            pthread_mutex_unlock(&g_lk);                                        \
+        }                                                                       \
+        return r;                                                               \
+    }
+
+static void extra_none(u32 *a, int calls) { (void)a; (void)calls; }
+
+/* For YUV widget updates, save the pointed-to structures' first pointer
+ * targets (the pixel buffer is probably referenced from a struct). */
+static void extra_yuv(u32 *a, int calls)
+{
+    if (calls > 3) return;
+    for (int i = 0; i < 4; i++) {
+        u32 s[16];
+        if (a[i] < 0x10000 || !peek(a[i], s, sizeof s)) continue;
+        for (int k = 0; k < 16; k++) {
+            unsigned char t;
+            if (s[k] >= 0x10000 && peek(s[k], &t, 1)) {
+                char tag[32];
+                snprintf(tag, sizeof tag, "c%d_a%d_f%d", calls, i, k);
+                save_buf(tag, s[k], 65536);
+            }
+        }
+    }
+}
+
+#define extra_MI_OSD_CreateYuvWidget     extra_yuv
+#define extra_MI_OSD_UpdateYuvWidget     extra_yuv
+#define extra_MI_OSD_CreateRectWidgetEx  extra_none
+#define extra_MI_OSD_UpdateRectWidget    extra_none
+#define extra_MI_OSD_SetWidgetVisible    extra_none
+#define extra_MI_OSD_DestroyWidget       extra_none
+
+HOOK(MI_OSD_CreateYuvWidget)
+HOOK(MI_OSD_UpdateYuvWidget)
+HOOK(MI_OSD_CreateRectWidgetEx)
+HOOK(MI_OSD_UpdateRectWidget)
+HOOK(MI_OSD_SetWidgetVisible)
+HOOK(MI_OSD_DestroyWidget)
+
+__attribute__((constructor)) static void init(void)
+{
+    logf_("osdhook loaded in pid %d\n", getpid());
+}
