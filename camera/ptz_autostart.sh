@@ -1,14 +1,20 @@
 #!/bin/sh
-# PTZ autostart/watchdog for MJSXJ02CM (motord + busybox httpd + camidle), run by cron every minute.
-# motord starts with --calibrate: it drives to the end stops first, so position 0 0 is always the
-# same spot; camctl.sh calibrated then turns to the home position (or stays parked when asleep).
+# PTZ autostart/watchdog for MJSXJ02CM (ptzd + busybox httpd + camidle), run by cron every minute.
+# ptzd (our motor daemon; the old motord if ptzd is missing) starts with --calibrate: it drives to
+# the end stops first, so position 0 0 is always the same spot; camctl.sh calibrated then turns to
+# the home position (or stays parked when asleep).
 export LD_LIBRARY_PATH=/mnt/data/lib:/usr/lib:/lib
-if ! pidof motord >/dev/null 2>&1; then
+if ! pidof ptzd >/dev/null 2>&1 && ! pidof motord >/dev/null 2>&1; then
   mkdir -p /tmp/motor
   rm -rf /tmp/motor/lock
+  rm -f /tmp/motor/ready
   touch /tmp/motor/calibrating
   /mnt/data/bin/camctl.sh ledapply
-  ( cd /tmp/motor && setsid /mnt/data/bin/motord --calibrate >/dev/null 2>&1 </dev/null & )
+  if [ -x /mnt/data/bin/ptzd ]; then
+    ( cd /tmp/motor && setsid /mnt/data/bin/ptzd --calibrate >/dev/null 2>&1 </dev/null & )
+  else
+    ( cd /tmp/motor && setsid /mnt/data/bin/motord --calibrate >/dev/null 2>&1 </dev/null & )
+  fi
 fi
 if ! netstat -tln 2>/dev/null | grep -q ':8081 '; then
   /bin/busybox httpd -p 8081 -h /mnt/data/webctl/www

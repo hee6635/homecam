@@ -23,13 +23,15 @@ jobs:
             arm-linux-gnueabihf-strip camrtsp &&
             arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -shared -fPIC -o libosdhook.so osdhook.c -ldl -lpthread &&
             arm-linux-gnueabihf-strip libosdhook.so &&
-            arm-linux-gnueabihf-objdump -T camrtsp libosdhook.so | grep -o "GLIBC_[0-9.]*" | sort -uV > glibc.txt'
+            arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -o ptzd ptzd.c -ldl -lpthread &&
+            arm-linux-gnueabihf-strip ptzd &&
+            arm-linux-gnueabihf-objdump -T camrtsp libosdhook.so ptzd | grep -o "GLIBC_[0-9.]*" | sort -uV > glibc.txt'
           cat camera/glibc.txt
           MAX=$(tail -n1 camera/glibc.txt | sed 's/GLIBC_//')
           echo "max glibc symbol: $MAX"
           [ "$(printf '%s\n2.25\n' "$MAX" | sort -V | tail -n1)" = "2.25" ]
-          ls -l camera/camrtsp camera/libosdhook.so
-          md5sum camera/camrtsp camera/libosdhook.so
+          ls -l camera/camrtsp camera/libosdhook.so camera/ptzd
+          md5sum camera/camrtsp camera/libosdhook.so camera/ptzd
 
       - uses: actions/upload-artifact@v4
         with:
@@ -37,3 +39,4 @@ jobs:
           path: |
             camera/camrtsp
             camera/libosdhook.so
+            camera/ptzd

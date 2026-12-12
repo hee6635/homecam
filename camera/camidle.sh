@@ -12,10 +12,11 @@ while :; do
     sleep 3
     # a move lock held for over 30 s is stale (its shell was killed): remove it
     if [ -d /tmp/motor/lock ]; then lk=$((lk + 1)); [ $lk -ge 10 ] && { rmdir /tmp/motor/lock; lk=0; }; else lk=0; fi
-    # motord --calibrate (ptz_autostart.sh) takes about 25 s; then set the position and go home
+    # calibration (ptz_autostart.sh) takes about 20-25 s; ptzd writes /tmp/motor/ready when done,
+    # the old motord does not (then wait 33 s); then set the position and go home
     if [ -f /tmp/motor/calibrating ]; then
         cal=$((cal + 1))
-        [ $cal -ge 11 ] && { cal=0; $CTL calibrated; }
+        if [ -f /tmp/motor/ready ] || [ $cal -ge 11 ]; then cal=0; $CTL calibrated; fi
         continue
     fi
     cal=0

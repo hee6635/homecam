@@ -1,0 +1,299 @@
+/*
+ * ptzd: pan/tilt daemon for the Xiaomi MJSXJ02CM, a replacement for motord.
+ *
+ * motord can only do "move N steps" and cannot cut a move short, so a joystick has to be faked
+ * with short moves that stop and start. libdevice_kit.so also has a run mode:
+ *   motor_X_start(dir)   switch the driver on, direction 1 = position up / 0 = down
+ *   motor_X_move()       one step (a pulse, then 50 ms), the library counts the position
+ *   motor_X_stop()       switch the driver off
+ * ptzd uses that, so a held joystick runs without breaks and a release stops within one step.
+ *
+ * Commands: one line written to /tmp/motor/event (same file as motord, read on close-after-write):
+ *   pan|tilt forward|reverse N   counted move (camctl.sh goto/home); writes /tmp/motor/status
+ *                                ("0") when done or when a newer command replaced it
+ *   run left|right|up|down       joystick: run until "stop", until no "run" has come for RUN_KEEP_MS
+ *                                (lost release), or until the end of the range. At least
+ *                                TAP_STEPS steps, so a short tap still moves a little.
+ *   stop                         end a run
+ * Unknown words are ignored (motord crashed on them).
+ *
+ * Position: H/V steps from the calibrated 0 0 (H+ = view turns left, V+ = up), written to
+ * /tmp/motor/pos after every step. Same 0 0 as motord: --calibrate runs motord's exact sequence.
+ * Range is kept to H -54..73, V -15..20 (past that the motor hits its end stops and loses steps).
+ *
+ * Build: arm-linux-gnueabihf-gcc -O2 -o ptzd ptzd.c -ldl -lpthread
+ */
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/inotify.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#define DIR_MOTOR   "/tmp/motor"
+#define EV_FILE     DIR_MOTOR "/event"
+#define ST_FILE     DIR_MOTOR "/status"
+#define POS_FILE    DIR_MOTOR "/pos"
+#define READY_FILE  DIR_MOTOR "/ready"
+
+#define HMIN (-54)
+#define HMAX 73
+#define VMIN (-15)
+#define VMAX 20
+#define TAP_STEPS   3
+#define RUN_KEEP_MS 800
+
+typedef int (*fn0_t)(void);
+typedef int (*fn1_t)(int);
+
+static fn0_t m_init, m_exit;
+static fn1_t h_dir, h_dist, h_start, v_dir, v_dist, v_start;
+static fn0_t h_pos, h_move, h_stop, v_pos, v_move, v_stop;
+
+/* the newest command; the worker compares seq to notice a new one */
+enum { C_NONE, C_COUNT, C_RUN, C_STOP };
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+static unsigned long seq;
+static int c_kind, c_axis, c_dir, c_n;          /* axis 0 pan / 1 tilt, dir 1 = H+/V+ */
+static long long c_time;                         /* when the newest command came (ms) */
+
+static int H, V;
+
+static long long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void write_file(const char *path, const char *text)
+{
+    char tmp[64];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    fputs(text, f);
+    fclose(f);
+    rename(tmp, path);
+}
+
+static void write_pos(void)
+{
+    char b[32];
+    snprintf(b, sizeof b, "%d %d\n", H, V);
+    write_file(POS_FILE, b);
+}
+
+static void write_status(int st)
+{
+    write_file(ST_FILE, st ? "1\n" : "0\n");
+}
+
+static void *sym(void *lib, const char *name)
+{
+    void *p = dlsym(lib, name);
+    if (!p) { fprintf(stderr, "ptzd: %s missing\n", name); exit(1); }
+    return p;
+}
+
+/* motord's move, kept exactly (calibration must land on the same 0 0 as before) */
+static void old_move(int axis, int dir, int n)
+{
+    if (axis == 0) { h_dir(dir); h_pos(); h_dist(n); h_move(); h_stop(); }
+    else           { v_dir(dir); v_pos(); v_dist(n); v_move(); v_stop(); }
+}
+
+static void calibrate(void)
+{
+    old_move(0, 1, 156);
+    old_move(0, 0, 86);
+    old_move(1, 1, 44);
+    old_move(1, 0, 20);
+    H = 0; V = 0;
+    write_pos();
+}
+
+/* ---- worker: drives the motor ------------------------------------------------------------ */
+
+static int can_step(int axis, int dir)
+{
+    if (axis == 0) return dir ? H < HMAX : H > HMIN;
+    return dir ? V < VMAX : V > VMIN;
+}
+
+static void one_step(int axis, int dir)
+{
+    if (axis == 0) { h_move(); H += dir ? 1 : -1; }
+    else           { v_move(); V += dir ? 1 : -1; }
+    write_pos();
+}
+
+static int start_motor(int axis, int dir)
+{
+    return axis == 0 ? h_start(dir) : v_start(dir);
+}
+
+static void stop_motor(int axis)
+{
+    if (axis == 0) h_stop(); else v_stop();
+}
+
+static void *worker(void *arg)
+{
+    (void)arg;
+    unsigned long done_seq = 0;
+    for (;;) {
+        pthread_mutex_lock(&mu);
+        while (seq == done_seq) pthread_cond_wait(&cv, &mu);
+        unsigned long my = seq;
+        int kind = c_kind, axis = c_axis, dir = c_dir, n = c_n;
+        pthread_mutex_unlock(&mu);
+        done_seq = my;
+
+        if (kind == C_STOP || kind == C_NONE) continue;
+
+        int counted = kind == C_COUNT;
+        int running = 0, steps = 0;
+        for (;;) {
+            /* a newer command? */
+            pthread_mutex_lock(&mu);
+            int changed = seq != my;
+            int nk = c_kind, na = c_axis, nd = c_dir;
+            long long last = c_time;
+            if (changed) {
+                if (kind == C_RUN && nk == C_RUN && na == axis && nd == dir) {
+                    my = seq;              /* same direction again: keep running, no break */
+                    changed = 0;
+                } else if (kind == C_RUN && nk == C_STOP && steps < TAP_STEPS) {
+                    changed = 0;           /* a tap: finish the minimum first, then stop */
+                    n = TAP_STEPS;
+                    kind = C_COUNT;
+                    my = seq;
+                }
+            }
+            pthread_mutex_unlock(&mu);
+            if (changed) break;
+            if (kind == C_RUN && steps >= TAP_STEPS && now_ms() - last > RUN_KEEP_MS) break;
+            if (kind == C_COUNT && steps >= n) break;
+            if (!can_step(axis, dir)) break;
+            if (!running) {
+                if (start_motor(axis, dir) != 0) break;
+                running = 1;
+            }
+            one_step(axis, dir);
+            steps++;
+        }
+        if (running) stop_motor(axis);
+        done_seq = my;
+        /* a counted move is over (done or replaced): release camctl.sh waiting on status */
+        if (counted) write_status(0);
+    }
+    return NULL;
+}
+
+/* ---- main: reads commands ------------------------------------------------------------------ */
+
+static void handle(char *line)
+{
+    char a[16] = "", b[16] = "";
+    int n = 0;
+    if (sscanf(line, "%15s %15s %d", a, b, &n) < 1) return;
+    int kind = C_NONE, axis = 0, dir = 0;
+    if (!strcmp(a, "pan") || !strcmp(a, "tilt")) {
+        axis = a[0] == 't';
+        if (!strcmp(b, "forward")) dir = 1;
+        else if (!strcmp(b, "reverse")) dir = 0;
+        else return;
+        if (n <= 0) { write_status(0); return; }
+        if (n > 300) n = 300;
+        kind = C_COUNT;
+    } else if (!strcmp(a, "run")) {
+        if (!strcmp(b, "left"))       { axis = 0; dir = 1; }
+        else if (!strcmp(b, "right")) { axis = 0; dir = 0; }
+        else if (!strcmp(b, "up"))    { axis = 1; dir = 1; }
+        else if (!strcmp(b, "down"))  { axis = 1; dir = 0; }
+        else return;
+        kind = C_RUN;
+    } else if (!strcmp(a, "stop")) {
+        kind = C_STOP;
+    } else {
+        return;
+    }
+    pthread_mutex_lock(&mu);
+    c_kind = kind; c_axis = axis; c_dir = dir; c_n = n; c_time = now_ms();
+    seq++;
+    pthread_cond_signal(&cv);
+    pthread_mutex_unlock(&mu);
+}
+
+static void read_event(void)
+{
+    char buf[128];
+    int fd = open(EV_FILE, O_RDONLY);
+    if (fd < 0) return;
+    ssize_t r = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (r <= 0) return;
+    buf[r] = 0;
+    char *nl = strchr(buf, '\n');
+    if (nl) *nl = 0;
+    handle(buf);
+}
+
+int main(int argc, char **argv)
+{
+    void *lib = dlopen("libdevice_kit.so", RTLD_NOW);
+    if (!lib) { fprintf(stderr, "ptzd: %s\n", dlerror()); return 1; }
+    m_init = (fn0_t)sym(lib, "motor_init");
+    m_exit = (fn0_t)sym(lib, "motor_exit");
+    h_dir = (fn1_t)sym(lib, "motor_h_dir_set");
+    h_dist = (fn1_t)sym(lib, "motor_h_dist_set");
+    h_start = (fn1_t)sym(lib, "motor_h_start");
+    h_pos = (fn0_t)sym(lib, "motor_h_position_get");
+    h_move = (fn0_t)sym(lib, "motor_h_move");
+    h_stop = (fn0_t)sym(lib, "motor_h_stop");
+    v_dir = (fn1_t)sym(lib, "motor_v_dir_set");
+    v_dist = (fn1_t)sym(lib, "motor_v_dist_set");
+    v_start = (fn1_t)sym(lib, "motor_v_start");
+    v_pos = (fn0_t)sym(lib, "motor_v_position_get");
+    v_move = (fn0_t)sym(lib, "motor_v_move");
+    v_stop = (fn0_t)sym(lib, "motor_v_stop");
+
+    mkdir(DIR_MOTOR, 0755);
+    unlink(READY_FILE);
+    m_init();
+    if (argc > 1 && !strcmp(argv[1], "--calibrate")) {
+        calibrate();
+    } else {
+        FILE *f = fopen(POS_FILE, "r");      /* restarted without calibration: trust the file */
+        if (f) { if (fscanf(f, "%d %d", &H, &V) != 2) H = V = 0; fclose(f); }
+    }
+    write_file(READY_FILE, "1\n");
+
+    int fd = open(EV_FILE, O_WRONLY | O_CREAT, 0644);
+    if (fd >= 0) close(fd);
+    int in = inotify_init();
+    if (in < 0 || inotify_add_watch(in, EV_FILE, IN_CLOSE_WRITE) < 0) {
+        fprintf(stderr, "ptzd: inotify failed\n");
+        return 1;
+    }
+
+    pthread_t th;
+    pthread_create(&th, NULL, worker, NULL);
+
+    char evbuf[4096];
+    for (;;) {
+        ssize_t r = read(in, evbuf, sizeof evbuf);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        read_event();
+    }
+    m_exit();
+    return 0;
+}

@@ -29,7 +29,7 @@ case "$DIR" in
 esac
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 if [ -z "$DIR" ]; then echo '{"ok":false,"error":"bad dir"}'; exit 0; fi
-if ! pidof motord >/dev/null; then echo '{"ok":false,"error":"motord not running"}'; exit 0; fi
+if ! pidof ptzd >/dev/null && ! pidof motord >/dev/null; then echo '{"ok":false,"error":"motord not running"}'; exit 0; fi
 # answers at once; the newest command replaces whatever is still moving
 /mnt/data/bin/camctl.sh move "$DIR" "$STEPS"
 case $? in
