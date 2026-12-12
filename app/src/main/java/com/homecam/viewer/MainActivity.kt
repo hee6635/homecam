@@ -94,11 +94,11 @@ class MainActivity : Activity() {
             runCatching { crashOut.appendText("${java.util.Date()} ${t.name}\n${android.util.Log.getStackTraceString(e)}\n") }
             prev?.uncaughtException(t, e)
         }
-        Thread { Remote.reportCrash(applicationContext, prefs) }.start()
         setContentView(R.layout.activity_main)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         prefs = Prefs(this)
+        Thread { Remote.reportCrash(applicationContext, prefs) }.start()
         videoLayout = findViewById(R.id.videoLayout)
         status = findViewById(R.id.status)
         statusLine = findViewById(R.id.statusLine)
