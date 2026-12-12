@@ -314,3 +314,32 @@ int MI_OSD_UpdateYuvWidget(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a
     }
     return real(a0, a1, a2, a3, a4, a5, a6, a7);
 }
+
+/* ───────────── speaker (two-way talk) ───────────── */
+/* While /tmp/playlog.on exists, every play_sound(buf, len) that fetch_av makes is timed and
+ * logged to /tmp/playlog (to see why talk audio comes out choppy). */
+static long now_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000L + t.tv_nsec / 1000;
+}
+
+int play_sound(void *buf, int len)
+{
+    typedef int (*fn2)(void *, int);
+    static fn2 real;
+    if (!real) real = (fn2)dlsym(RTLD_NEXT, "play_sound");
+    if (!real) return -1;
+    if (access("/tmp/playlog.on", F_OK)) return real(buf, len);
+    long t0 = now_us();
+    int r = real(buf, len);
+    long t1 = now_us();
+    FILE *f = fopen("/tmp/playlog", "a");
+    if (f) {
+        const short *s = (const short *)buf;
+        fprintf(f, "%ld.%03ld len=%d dur=%ldus ret=%d s0=%d s1=%d\n", (t0 / 1000) % 100000, t0 % 1000, len, t1 - t0, r, len > 1 ? s[0] : 0, len > 3 ? s[1] : 0);
+        fclose(f);
+    }
+    return r;
+}
