@@ -155,7 +155,11 @@ static int motors_start(int mh, int mv)
 
 static void motors_step(int mh, int mv)
 {
-    if (mh) h_move(); else v_move();
+    /* the tilt motor needs 120 ms a step (motor_v_move waits that long; pan 50 ms): a faster
+       pulse makes it miss steps, so a diagonal pulses at the tilt pace */
+    if (mh && mv) { h_move(); usleep(70000); }
+    else if (mh) h_move();
+    else v_move();
     H += mh;
     V += mv;
     write_pos();
