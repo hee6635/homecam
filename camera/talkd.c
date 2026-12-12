@@ -231,6 +231,7 @@ static void talk(int c)
     read_conf(&cf);
     if (cf.aec) unlink("/tmp/noaec"); else { FILE *f = fopen("/tmp/noaec", "w"); if (f) fclose(f); }
     tlog("talker connected: fmt=%s chunk=%d pre=%d gain=%d aec=%s", cf.alaw ? "alaw" : "pcm", cf.chunk, cf.pre, cf.gain, cf.aec ? "on" : "off");
+    double quiet = mic_level();                     /* camera mic before the voice */
     FILE *f = fopen("/tmp/talking", "w"); if (f) fclose(f);
     send_msg("SOUND_UNBAN", 11);
 
@@ -268,7 +269,8 @@ static void talk(int c)
     }
     if (olen > 0 && started) { send_msg(out, olen); msgs++; }
     unlink("/tmp/talking");
-    tlog("talker gone: %.1f s of voice, %lu messages, peak %ld", in_bytes / 16000.0, msgs, peak);
+    sleep_us(300000);
+    tlog("talker gone: %.1f s of voice, %lu messages, peak %ld, camera mic %.0f before, %.0f while talking", in_bytes / 16000.0, msgs, peak, quiet, mic_level());
 }
 
 int main(int argc, char **argv)
