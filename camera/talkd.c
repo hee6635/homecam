@@ -125,6 +125,7 @@ static volatile int g_echo_gain = 100, g_echo_tail = 400;
  * the speaker was playing when the frame started (-1: nothing), so the app can line up what it
  * sent with what comes back, without guessing the network delay. */
 static volatile int g_tagged;
+static double g_mt0; static long g_mc; static volatile int g_mhave;   /* mic sample clock, reset per talker */
 struct played { long idx; double start_ms; long len; };  /* app samples [idx, idx+len) start at start_ms (idx -1: silence) */
 static struct played g_play[128];
 static volatile unsigned g_play_n;
@@ -166,11 +167,10 @@ static int on_mic(int *user, void *buf)
             /* the mic frames come in bunches, so arrival time jitters by tens of ms. The mic
              * itself runs at a steady 8000 samples a second: count its samples and take the
              * earliest-looking arrival as the clock (creeping up slowly for drift) */
-            static double t0; static long mc; static int have;
-            double cand = now_msf() - (mc + n) / 8.0;
-            if (!have || cand < t0) { t0 = cand; have = 1; } else t0 += 0.0005;   /* ~ 1 ms a minute */
-            long idx = play_index(t0 + mc / 8.0);
-            mc += n;
+            double cand = now_msf() - (g_mc + n) / 8.0;
+            if (!g_mhave || cand < g_mt0) { g_mt0 = cand; g_mhave = 1; } else g_mt0 += 0.0005;   /* ~ 1 ms a minute */
+            long idx = play_index(g_mt0 + g_mc / 8.0);
+            g_mc += n;
             fr[0] = 'E'; fr[1] = 'C';
             for (int b = 0; b < 4; b++) fr[2 + b] = (uint8_t)(((unsigned long)idx >> (8 * b)) & 0xff);
             fr[6] = (uint8_t)(n & 0xff); fr[7] = (uint8_t)(n >> 8);
@@ -393,7 +393,7 @@ static void talk(int c)
         g_jb.played = g_jb.silent = g_jb.dropped = g_jb.under = 0;
         pthread_create(&pl, NULL, player, NULL);
     }
-    pthread_mutex_lock(&g_lock); g_client = c; pthread_mutex_unlock(&g_lock);   /* mic goes back from now on */
+    pthread_mutex_lock(&g_lock); g_client = c; g_mhave = 0; g_mc = 0; pthread_mutex_unlock(&g_lock);   /* mic goes back from now on */
     static int16_t dec[1024];
     for (;;) {
         int r = (int)recv(c, inb + carry, sizeof in - carry, 0);
