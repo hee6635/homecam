@@ -46,6 +46,8 @@ object Remote {
     /** Go 쪽이 죽으면 이유가 여기 남음 (다음에 앱을 열 때 카메라로 보냄) */
     fun crashFile(ctx: Context) = java.io.File(ctx.filesDir, "ts-crash.txt")
 
+    fun logFile(ctx: Context) = java.io.File(ctx.filesDir, "ts-log.txt")
+
     /** 지난번에 죽은 기록이 있으면 카메라로 보내고 지움 */
     fun reportCrash(ctx: Context, prefs: Prefs) {
         listOf(crashFile(ctx), java.io.File(ctx.filesDir, "app-crash.txt")).forEach { f ->
@@ -54,20 +56,61 @@ object Remote {
                 if (postLog(prefs, "[crash ${f.name}] model=${Build.MODEL} sdk=${Build.VERSION.SDK_INT}\n$text")) f.delete()
             }
         }
+        reportExits(ctx, prefs)
+    }
+
+    /** 안드로이드가 기억하는 '앱이 끝난 이유' (자바/Go 가 못 남기는 꺼짐도 여기 나옴) */
+    private fun reportExits(ctx: Context, prefs: Prefs) {
+        if (Build.VERSION.SDK_INT < 30) return
+        runCatching {
+            val sp = ctx.getSharedPreferences("exitinfo", Context.MODE_PRIVATE)
+            val seen = sp.getLong("seen", 0L)
+            val am = ctx.getSystemService(android.app.ActivityManager::class.java)
+            val list = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 10).filter { it.timestamp > seen }
+            if (list.isEmpty()) return
+            val bad = list.filter { it.reason in setOf(4, 5, 6, 7, 2) } // CRASH, CRASH_NATIVE, ANR, INIT_FAILURE, SIGNALED
+            val sb = StringBuilder("[exit info] model=${Build.MODEL} sdk=${Build.VERSION.SDK_INT}\n")
+            list.forEach { e ->
+                sb.append("${java.util.Date(e.timestamp)} reason=${e.reason} status=${e.status} imp=${e.importance} desc=${e.description}\n")
+            }
+            bad.firstOrNull()?.let { e ->
+                val trace = runCatching {
+                    e.traceInputStream?.use { s -> s.readBytes() }?.let { b ->
+                        // 네이티브 꺼짐 기록은 이진 형식 → 읽을 수 있는 글자만 추림
+                        String(ByteArray(b.size) { i -> val c = b[i].toInt(); if (c in 32..126) b[i] else 10 })
+                            .lines().filter { it.length >= 4 }.joinToString("\n").take(24_000)
+                    }
+                }.getOrNull()
+                if (trace != null) sb.append("--- trace ---\n").append(trace).append('\n')
+            }
+            if (bad.isNotEmpty()) {
+                val log = runCatching { logFile(ctx).readText().takeLast(12_000) }.getOrElse { "" }
+                sb.append("--- ts-log tail ---\n").append(log)
+            }
+            if (postLog(prefs, sb.toString())) sp.edit().putLong("seen", list.maxOf { it.timestamp }).apply()
+        }
     }
 
     private fun dir(ctx: Context) = java.io.File(ctx.filesDir, "tailscale").apply { mkdirs() }.absolutePath
     private val name get() = "homecam-" + Build.MODEL.lowercase().replace(Regex("[^a-z0-9-]"), "-")
 
-    private fun start(ctx: Context) {
+    private fun prepare(ctx: Context) {
+        available // 네트워크 목록 공급자를 먼저 붙임
+        tsbridge.Tsbridge.setLogFile(logFile(ctx).path)
         tsbridge.Tsbridge.setCrashFile(crashFile(ctx).path)
+    }
+
+    private fun start(ctx: Context) {
+        prepare(ctx)
         tsbridge.Tsbridge.start(dir(ctx), name)
     }
 
     /** Tailscale 관리 페이지에서 만든 인증 키로 로그인 (브라우저 없이). 백그라운드에서 부를 것, 실패하면 예외 */
     fun loginWithKey(ctx: Context, key: String) {
-        tsbridge.Tsbridge.setCrashFile(crashFile(ctx).path)
+        prepare(ctx)
+        tsbridge.Tsbridge.note("loginWithKey called")
         tsbridge.Tsbridge.loginWithKey(dir(ctx), name, key.trim())
+        tsbridge.Tsbridge.note("loginWithKey returned")
     }
 
     /** "Running" = 연결됨, "NeedsLogin" = 로그인 필요, "Off" = 아직 안 켬 … */

@@ -38,12 +38,35 @@ var (
 	logMu  sync.Mutex
 	logBuf []string
 	keyRe  = regexp.MustCompile(`tskey-[A-Za-z0-9_-]+`)
+	logFile *os.File
 )
+
+// SetLogFile: every log line is also appended to this file (started over when past 256 KB).
+func SetLogFile(path string) {
+	logMu.Lock()
+	defer logMu.Unlock()
+	if logFile != nil {
+		return
+	}
+	if fi, err := os.Stat(path); err == nil && fi.Size() > 256<<10 {
+		os.Remove(path)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err == nil {
+		logFile = f
+	}
+}
+
+// Note adds a line from the app to the log (to see how far it got before something died).
+func Note(s string) { logf("app: %s", s) }
 
 func logf(format string, args ...any) {
 	line := time.Now().Format("15:04:05 ") + strings.TrimRight(fmt.Sprintf(format, args...), "\n")
 	line = keyRe.ReplaceAllString(line, "tskey-…") // never keep a key in the log
 	logMu.Lock()
+	if logFile != nil {
+		logFile.WriteString(line + "\n") // survives the process dying (read on the next start)
+	}
 	logBuf = append(logBuf, line)
 	if len(logBuf) > 400 {
 		logBuf = logBuf[len(logBuf)-400:]
@@ -239,8 +262,10 @@ func LoginURL() (string, error) {
 // with no browser. Restarts the node with the key and waits up to 40 s until it is connected.
 // The key is not kept anywhere: after this the login lives in dir like a normal login.
 func LoginWithKey(dir, hostname, key string) error {
+	logf("login: begin")
 	mu.Lock()
 	if srv != nil {
+		logf("login: closing old node")
 		srv.Close()
 		srv = nil
 	}
@@ -250,7 +275,7 @@ func LoginWithKey(dir, hostname, key string) error {
 			os.RemoveAll(filepath.Join(dir, e.Name()))
 		}
 	}
-	logf("login with auth key")
+	logf("login: dir cleared, starting node with auth key")
 	os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
 	s := &tsnet.Server{
 		Dir:      dir,
@@ -265,15 +290,20 @@ func LoginWithKey(dir, hostname, key string) error {
 		mu.Unlock()
 		return err
 	}
+	logf("login: node started")
 	srv = s
 	startErr = ""
 	mu.Unlock()
 	go acceptRoutes()
 
 	until := time.Now().Add(40 * time.Second)
-	st := ""
+	st, last := "", ""
 	for time.Now().Before(until) {
 		st = State()
+		if st != last {
+			logf("login: state %s", st)
+			last = st
+		}
 		if st == "Running" {
 			return nil
 		}
