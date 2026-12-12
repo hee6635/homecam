@@ -32,7 +32,6 @@ class JoystickView @JvmOverloads constructor(
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xDDFFFFFF.toInt() }
     private val arrowActive = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B9BFF.toInt() }
     private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val knobRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f * density
@@ -55,11 +54,6 @@ class JoystickView @JvmOverloads constructor(
         knobR = radius * 0.34f
         knobX = cx
         knobY = cy
-        // 둘레에 은은한 파란 빛
-        glowPaint.shader = RadialGradient(
-            cx, cy, radius * 1.35f,
-            intArrayOf(0x405B9BFF, 0x405B9BFF, 0x00000000), floatArrayOf(0f, 0.72f, 1f), Shader.TileMode.CLAMP,
-        )
         basePaint.shader = RadialGradient(
             cx, cy - radius * 0.3f, radius * 1.3f,
             intArrayOf(0xFF3A4A5E.toInt(), 0xFF1B2532.toInt()), null, Shader.TileMode.CLAMP,
@@ -67,7 +61,6 @@ class JoystickView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawCircle(cx, cy, radius * 1.35f, glowPaint)
         canvas.drawCircle(cx, cy, radius, basePaint)
         canvas.drawCircle(cx, cy, radius, rimPaint)
         val a = radius * 0.11f
