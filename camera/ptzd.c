@@ -55,9 +55,6 @@ typedef int (*fn1_t)(int);
 static fn0_t m_init, m_exit;
 static fn1_t h_dir, h_dist, h_start, v_dir, v_dist, v_start;
 static fn0_t h_pos, h_move, h_stop, v_pos, v_move, v_stop;
-static fn1_t v_setpos;
-static int (*spi_rd)(int reg, uint16_t *val);
-static int (*spi_wr)(int reg, int val);
 
 /* the newest command; the worker compares seq to notice a new one */
 enum { C_NONE, C_COUNT, C_RUN, C_STOP };
@@ -125,14 +122,12 @@ static void calibrate(void)
 
 /* ---- worker: drives the motors ----------------------------------------------------------- */
 /*
- * Diagonal: both motors sit on one MS41909 driver chip and step on the same VDFZ pulse; each
- * channel only moves while its register is switched on. The library's motor_X_start switches the
- * other channel off on purpose, so for a diagonal the tilt channel is switched on here first
- * (the same register bits motor_v_start writes), then motor_h_start and motor_h_move pulse both.
- * The library's tilt count is not updated that way, so it is set afterwards.
+ * Diagonal: one pan step and one tilt step in turn, each with the library's own start/move/stop.
+ * (Both motors sit on one driver chip and step on the same pulse, but running them together
+ * does not keep count: tried on 2026-12-12, the pan motor moves by the time it is switched on,
+ * about 2.4 steps per 120 ms tilt step, so the position was lost.) The library also switches
+ * the other motor off in motor_X_start on purpose.
  */
-static int diag_libv;            /* library tilt count at the start of a diagonal */
-
 static int axis_ok(int d, int pos, int lo, int hi)
 {
     return d > 0 ? pos < hi : d < 0 ? pos > lo : 0;
@@ -140,47 +135,33 @@ static int axis_ok(int d, int pos, int lo, int hi)
 
 static int motors_start(int mh, int mv)
 {
-    if (mh && mv) {
-        uint16_t r = 0;
-        diag_libv = v_pos();
-        v_dir(mv > 0);
-        if (spi_rd(0x24, &r) != 0) return -1;
-        r = (r & 0xfd00) | 0x4ff;
-        spi_wr(0x24, r);
-        return h_start(mh > 0);
-    }
+    if (mh && mv) return 0;                /* started per step */
     if (mh) return h_start(mh > 0);
     return v_start(mv > 0);
 }
 
 static void motors_step(int mh, int mv)
 {
-    /* the tilt motor needs 120 ms a step (motor_v_move waits that long; pan 50 ms): a faster
-       pulse makes it miss steps, so a diagonal pulses at the tilt pace */
-    if (mh && mv) { h_move(); usleep(70000); }
-    else if (mh) h_move();
-    else v_move();
-    H += mh;
-    V += mv;
+    if (mh && mv) {
+        if (h_start(mh > 0) == 0) { h_move(); H += mh; }
+        h_stop();
+        write_pos();
+        if (v_start(mv > 0) == 0) { v_move(); V += mv; }
+        v_stop();
+    } else if (mh) {
+        h_move(); H += mh;
+    } else {
+        v_move(); V += mv;
+    }
     write_pos();
 }
 
 static void motors_stop(int mh, int mv, int steps)
 {
-    if (mh && mv) {
-        h_stop();
-        v_stop();
-        int lv = diag_libv + mv * steps;
-        if (lv < 0) lv = 0;
-        if (lv > 36) lv = 36;
-        v_setpos(lv);
-    } else if (mh) {
-        h_stop();
-    } else {
-        v_stop();
-    }
+    (void)steps;
+    if (mh && mv) return;                  /* already stopped after each step */
+    if (mh) h_stop(); else v_stop();
 }
-
 static void *worker(void *arg)
 {
     (void)arg;
@@ -309,9 +290,6 @@ int main(int argc, char **argv)
     v_pos = (fn0_t)sym(lib, "motor_v_position_get");
     v_move = (fn0_t)sym(lib, "motor_v_move");
     v_stop = (fn0_t)sym(lib, "motor_v_stop");
-    v_setpos = (fn1_t)sym(lib, "motor_v_position_set");
-    spi_rd = (int (*)(int, uint16_t *))sym(lib, "spi_read");
-    spi_wr = (int (*)(int, int))sym(lib, "spi_write");
 
     mkdir(DIR_MOTOR, 0755);
     unlink(READY_FILE);
