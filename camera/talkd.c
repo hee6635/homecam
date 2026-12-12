@@ -328,6 +328,9 @@ static void *player(void *arg)
     int target = chunk * (cf->pre + 1), maxlen = target + cf->max_ahead * 8 * bps;
     if (maxlen > (int)sizeof g_jb.buf) maxlen = sizeof g_jb.buf;
     int started = 0;
+    /* the speaker's clock runs a little faster than ours: start its queue with extra silence
+     * so it never runs dry (a dry queue shifts the delay, and the app's echo canceller with it) */
+    for (int i = 0; i < 3; i++) send_msg(sil, chunk);
     double T0 = now_msf() + 5;
     for (long k = 0; g_jb.run; k++) {
         double due = T0 + k * period, now = now_msf();
