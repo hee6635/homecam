@@ -150,6 +150,16 @@ func SetCrashFile(path string) {
 	debug.SetCrashOutput(f, debug.CrashOptions{})
 	f.Close()
 }
+// setLogsDir gives Tailscale a folder for its log state: on Android it finds none by itself and
+// panics ("no safe place found to store log state"). Kept next to dir, not inside it (dir is
+// wiped by LoginWithKey).
+func setLogsDir(dir string) {
+	d := filepath.Join(filepath.Dir(dir), "tslogs")
+	if err := os.MkdirAll(d, 0o700); err == nil {
+		os.Setenv("TS_LOGS_DIR", d)
+	}
+}
+
 // Start starts the node (once). dir: a private folder that keeps the login. hostname: the
 // name shown in the Tailscale admin page.
 func Start(dir, hostname string) error {
@@ -159,6 +169,7 @@ func Start(dir, hostname string) error {
 		return nil
 	}
 	os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true") // no log upload
+	setLogsDir(dir)
 	s := &tsnet.Server{
 		Dir:      dir,
 		Hostname: hostname,
@@ -276,7 +287,8 @@ func LoginWithKey(dir, hostname, key string) error {
 		}
 	}
 	logf("login: dir cleared, starting node with auth key")
-	os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
+	os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true") // no log upload
+	setLogsDir(dir)
 	s := &tsnet.Server{
 		Dir:      dir,
 		Hostname: hostname,
