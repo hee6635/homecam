@@ -15,17 +15,21 @@ import kotlin.math.sqrt
  * - 남는 찌꺼기는 잔향 억제로 더 줄임 (내 목소리가 날 때만, 상대 목소리가 크면 줄이지 않음).
  * - 스피커까지 걸리는 시간(delay)은 처음 잠깐과 그 뒤 2초마다 저절로 다시 찾음.
  *
- * PC 에서 실제 카메라 녹음으로 맞춘 값 (40초 시험): 필터만 17 dB, 억제까지 35 dB 줄어듦.
+ * PC 에서 실제 카메라로 사람 목소리(음성합성)를 틀어 맞춘 값: 보통 크기 44 dB, 최대 크기(스피커
+ * 찌그러짐) 36 dB 줄어듦.
  */
 class EchoCanceller {
     private val taps = 256          // 32 ms
     private val pre = 64            // 찾은 delay 보다 앞쪽 여유
-    private val mu = 0.8f
+    private val mu = 0.5f
     private val supK = 3f
-    private val supMin = 0.05f
+    private val supMin = 0.03f
+    private val erlK = 2f
+    /** 배울 때만 쓰는 고음 강조 (사람 목소리는 저음에 몰려 있어 그냥 배우면 아주 느림) */
+    private val pa = 0.9f
 
     /** 스피커가 talkd 가 붙인 위치보다 늦게 내는 만큼 (샘플). 3덩어리 쿠션 기준 약 2285 */
-    @Volatile var delay = 2285
+    @Volatile var delay = 2000
         private set
     @Volatile var lastCorr = 0.0
         private set
@@ -49,6 +53,10 @@ class EchoCanceller {
     private var ey = 0f
     private var ee = 0f
     private var supGain = 1f
+    private var dPrev = 0f
+    private var rp = 0f              // 최근 가장 큰 내 목소리 (방 울림 길이만큼)
+    private var ep = 0f
+    private var erl = 1e-3f          // 내 목소리 대비 메아리 크기 (상대가 말해도 안 커지게 최소값 추적)
 
     // 통계
     var echoIn = 0.0; var echoOut = 0.0
@@ -73,12 +81,24 @@ class EchoCanceller {
             val d = m[j].toFloat()
             val e = d - y
             if (r >= 0 && xx > 1e5f) {
-                val g = mu * e / xx
-                for (k in 0 until taps) w[k] += g * ref(r - k, end)
+                // 고음 강조한 신호로 배움 (같은 메아리 경로, 실제 목소리에서 훨씬 빨리 맞춰짐)
+                var yw = 0f
+                var xw2 = 1e3f
+                for (k in 0 until taps) { val xw = ref(r - k, end) - pa * ref(r - k - 1, end); yw += w[k] * xw; xw2 += xw * xw }
+                val g = mu * ((d - pa * dPrev) - yw) / xw2
+                for (k in 0 until taps) w[k] += g * (ref(r - k, end) - pa * ref(r - k - 1, end))
             }
-            ey = 0.995f * ey + 0.005f * y * y
+            dPrev = d
+            // 남은 메아리 크기 추정: 필터 추정과, 스피커가 찌그러져도 맞는 '내 목소리 크기 × 비율' 중 큰 쪽
+            var rmax = 0f
+            if (r >= 0) { var k = 0; while (k < taps) { val x = ref(r - k, end); if (x * x > rmax) rmax = x * x; k += 8 } }
+            rp = max(rmax, 0.999f * rp)
+            ep = 0.99f * ep + 0.01f * e * e
+            if (rp > 1e6f) { val ratio = ep / rp; erl = if (ratio < erl) 0.98f * erl + 0.02f * ratio else erl * 1.0002f }
+            val echoEst = max(y * y, erl * rp)
+            ey = 0.995f * ey + 0.005f * echoEst
             ee = 0.995f * ee + 0.005f * e * e
-            val want = max(supMin, ee / (ee + supK * ey + 1f))
+            val want = max(supMin, min(ee / (ee + supK * ey + 1f), 1f - erlK * ey / (ee + 1f)))
             supGain += (want - supGain) * (if (want < supGain) 0.05f else 0.002f)
             val o = e * supGain
             m[j] = o.coerceIn(-32768f, 32767f).toInt().toShort()
