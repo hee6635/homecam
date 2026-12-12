@@ -6,8 +6,7 @@
  * (fetch_av queues each message and plays it with MI_AO). One talker at a time; a new
  * connection waits until the current talker stops.
  *
- * Test: talkd -t  plays a 2 s tone as PCM, talkd -a  the same tone as G.711 A-law (to find out
- * which format the speaker takes), then exits.
+ * Test: talkd -t [-r rate] [-c chunk bytes] [-b prebuffer messages] plays a 2 s 440 Hz tone.
  */
 #include <dlfcn.h>
 #include <errno.h>
@@ -102,36 +101,30 @@ static int send_msg(const void *p, int n)
     return r;
 }
 
-static uint8_t alaw(int16_t pcm)
-{
-    int sign = (pcm >> 8) & 0x80, v = pcm;
-    if (sign) v = -v - 1;
-    if (v > 32635) v = 32635;
-    int exp = 7, mant;
-    for (int m = 0x4000; exp > 0 && !(v & m); exp--, m >>= 1) {}
-    mant = exp ? (v >> (exp + 3)) & 0x0f : (v >> 4) & 0x0f;
-    return (uint8_t)((sign | (exp << 4) | mant) ^ 0xd5);
-}
-
 static void sleep_us(long us) { struct timespec t = {us / 1000000, (us % 1000000) * 1000}; nanosleep(&t, NULL); }
 
-static void tone(int as_alaw)
+/* test tone: 2 s of 440 Hz as PCM16 generated for `rate` Hz, `chunk` bytes per message, the first
+ * `pre` messages sent at once (prebuffer), the rest paced in real time */
+static void tone(int rate, int chunk, int pre)
 {
-    int16_t pcm[CHUNK / 2];
-    uint8_t buf[CHUNK];
-    int k = 0;
-    for (int f = 0; f < 50; f++) {               /* 50 x 40 ms = 2 s */
-        for (int i = 0; i < CHUNK / 2; i++, k++) pcm[i] = (int16_t)(9000 * sin(2 * M_PI * 440 * k / 8000.0));
-        if (as_alaw) {
-            for (int i = 0; i < CHUNK / 2; i++) buf[i] = alaw(pcm[i]);
-            send_msg(buf, CHUNK / 2);            /* A-law: 320 bytes per 40 ms */
-        } else {
-            send_msg(pcm, CHUNK);
+    static int16_t pcm[8192];
+    if (chunk > (int)sizeof pcm) chunk = sizeof pcm;
+    int samples = chunk / 2, k = 0;
+    long period = 1000000L * samples / rate;
+    int frames = (int)(2000000L / period);
+    struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (int f = 0; f < frames; f++) {
+        for (int i = 0; i < samples; i++, k++) pcm[i] = (int16_t)(9000 * sin(2 * M_PI * 440 * k / (double)rate));
+        send_msg(pcm, chunk);
+        if (f >= pre) {
+            long due = (long)(f + 1 - pre) * period;
+            struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+            long el = (t.tv_sec - t0.tv_sec) * 1000000L + (t.tv_nsec - t0.tv_nsec) / 1000;
+            if (due > el) sleep_us(due - el);
         }
-        sleep_us(40000);
     }
+    LOG("tone: rate %d chunk %d pre %d, %d messages", rate, chunk, pre, frames);
 }
-
 static int read_full(int fd, uint8_t *p, int n)
 {
     int got = 0;
@@ -145,11 +138,13 @@ static int read_full(int fd, uint8_t *p, int n)
 
 int main(int argc, char **argv)
 {
-    int port = 8556, test = -1;
+    int port = 8556, test = 0, rate = 8000, chunk = CHUNK, pre = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-p") && i + 1 < argc) port = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "-t")) test = 0;
-        else if (!strcmp(argv[i], "-a")) test = 1;
+        else if (!strcmp(argv[i], "-t")) test = 1;
+        else if (!strcmp(argv[i], "-r") && i + 1 < argc) rate = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-c") && i + 1 < argc) chunk = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-b") && i + 1 < argc) pre = atoi(argv[++i]);
     }
     signal(SIGPIPE, SIG_IGN);
     load_libs();
@@ -159,7 +154,7 @@ int main(int argc, char **argv)
     sleep_us(200000);
     send_msg("SOUND_UNBAN", 11);
 
-    if (test >= 0) { tone(test); sleep_us(300000); LOG("tone sent"); return 0; }
+    if (test) { tone(rate, chunk, pre); sleep_us(500000); return 0; }
 
     int ls = socket(AF_INET, SOCK_STREAM, 0), one = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
