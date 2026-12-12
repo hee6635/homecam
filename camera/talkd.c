@@ -121,14 +121,14 @@ static volatile int g_tagged;
 struct played { long idx, start_ms, len; };     /* app samples [idx, idx+len) start at start_ms */
 static struct played g_play[128];
 static volatile unsigned g_play_n;
-static long play_index(long t)
+static long play_index(double t)
 {
     unsigned n = g_play_n;
     for (unsigned k = 0; k < 128 && k < n; k++) {
         const struct played *p = &g_play[(n - 1 - k) % 128];
         /* past the end of a played chunk come the app samples that were skipped as silence, so
          * keep counting (the app has them as zeros); the real speaker also lags this estimate */
-        if (p->start_ms <= t) return p->idx + (t - p->start_ms) * 8;
+        if (p->start_ms <= t) return p->idx + (long)((t - p->start_ms) * 8);
     }
     return -1;
 }
@@ -156,7 +156,14 @@ static int on_mic(int *user, void *buf)
         if (g_tagged) {
             /* frame: 'E' 'C', int32 index (LE) of the first sample, uint16 length, then A-law */
             static uint8_t fr[4096 + 8];
-            long idx = play_index(now_ms() - n / 8);
+            /* the mic frames come in bunches, so arrival time jitters by tens of ms. The mic
+             * itself runs at a steady 8000 samples a second: count its samples and take the
+             * earliest-looking arrival as the clock (creeping up slowly for drift) */
+            static double t0; static long mc; static int have;
+            double cand = (double)now_ms() - (mc + n) / 8.0;
+            if (!have || cand < t0) { t0 = cand; have = 1; } else t0 += 0.01;
+            long idx = play_index(t0 + mc / 8.0);
+            mc += n;
             fr[0] = 'E'; fr[1] = 'C';
             for (int b = 0; b < 4; b++) fr[2 + b] = (uint8_t)(((unsigned long)idx >> (8 * b)) & 0xff);
             fr[6] = (uint8_t)(n & 0xff); fr[7] = (uint8_t)(n >> 8);
