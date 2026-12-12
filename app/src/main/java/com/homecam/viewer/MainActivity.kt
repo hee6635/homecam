@@ -153,7 +153,8 @@ class MainActivity : Activity() {
         // 아직 준비 중인 기능
         comingSoon(R.id.actTalk, "양방향 대화", "카메라 스피커를 직접 쓰는 방법을 찾는 중이에요")
         comingSoon(R.id.actSiren, "경보 사이렌", "카메라 스피커를 직접 쓰는 방법을 찾는 중이에요")
-        comingSoon(R.id.actLight, "조명/야간", "주간/야간을 고정하는 방법을 찾는 중이에요")
+        findViewById<View>(R.id.actLight).setOnClickListener { toggleLed() }
+        updateLedButton(null)
         findViewById<View>(R.id.actPreset).setOnClickListener { showPresetMenu() }
 
         // 시스템 바 영역만큼 여백 (세로일 때만; 전체화면에서는 바를 숨김)
@@ -469,10 +470,42 @@ class MainActivity : Activity() {
         })
     }
 
-    /** 앱을 열 때: 카메라가 절전 중이면 알려줌 (보기 시작하면 카메라가 알아서 깨어남) */
+    // ───────── 카메라 LED 켜기/끄기 (켜면 마지막 색: 주황/파랑) ─────────
+
+    private var ledState: String? = null   // off | orange | blue, 모르면 null
+
+    private fun updateLedButton(led: String?) {
+        ledState = led
+        val tv = findViewById<TextView>(R.id.actLight)
+        val on = led != null && led != "off"
+        tv.text = when (led) {
+            null -> "LED"
+            "off" -> "LED 꺼짐"
+            else -> "LED 켜짐"
+        }
+        tv.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
+            when {
+                led == "blue" -> 0xFF4DA3FF.toInt()
+                on -> 0xFFFF9F2E.toInt()
+                else -> 0xFF7F8C9D.toInt()
+            })
+        tv.alpha = if (led == null) 0.6f else 1f
+    }
+
+    private fun toggleLed() {
+        val want = if (ledState == null || ledState == "off") "on" else "off"
+        camCall("led=$want") { st ->
+            if (st == null) { toast("카메라에 못 보냈어요"); return@camCall }
+            updateLedButton(st.optString("led"))
+            toast(if (st.optString("led") == "off") "LED를 껐어요" else "LED를 켰어요")
+        }
+    }
+
+    /** 앱을 열 때: LED 상태 표시, 카메라가 절전 중이면 알려줌 (보기 시작하면 카메라가 알아서 깨어남) */
     private fun checkCamState() {
         camCall("") { st ->
             if (st == null) return@camCall
+            updateLedButton(st.optString("led"))
             when {
                 st.optBoolean("sleep") -> toast("카메라를 깨우는 중… (기본 위치로 돌아가요)")
                 st.optBoolean("calibrating") -> toast("카메라가 위치를 맞추는 중이에요 (30초쯤)")
@@ -698,13 +731,13 @@ class MainActivity : Activity() {
 
     private fun sendPtz(dir: String, steps: Int = prefs.steps) {
         if (!ptzInFlight.compareAndSet(false, true)) return
-        val realDir = when (dir) {
-            "left" -> if (prefs.invertPan) "right" else "left"
-            "right" -> if (prefs.invertPan) "left" else "right"
-            "up" -> if (prefs.invertTilt) "down" else "up"
-            "down" -> if (prefs.invertTilt) "up" else "down"
-            else -> return
-        }
+        // 8방향: 세로(up/down) + 가로(left/right) 조합, 반전 설정은 각각 적용
+        var v = when { dir.startsWith("up") -> "up"; dir.startsWith("down") -> "down"; else -> "" }
+        var h = when { dir.endsWith("left") -> "left"; dir.endsWith("right") -> "right"; else -> "" }
+        if (prefs.invertTilt) v = when (v) { "up" -> "down"; "down" -> "up"; else -> v }
+        if (prefs.invertPan) h = when (h) { "left" -> "right"; "right" -> "left"; else -> h }
+        val realDir = v + h
+        if (realDir.isEmpty()) { ptzInFlight.set(false); return }
         val req = Request.Builder().url(prefs.ptzUrl(realDir, steps)).build()
         http.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -902,6 +935,7 @@ class MainActivity : Activity() {
                     if (led >= 0 && ledModes[led].first != st.optString("led")) q += "led=${ledModes[led].first}"
                     if (q.isNotEmpty()) camCall(q.joinToString("&")) {
                         toast(if (it != null) "카메라 설정을 바꿨어요" else "카메라 설정을 못 보냈어요")
+                        if (it != null) updateLedButton(it.optString("led"))
                     }
                 }
                 val picked = recButtons.indexOfFirst { it.isChecked }

@@ -232,7 +232,7 @@
                     style="@style/ActionButton"
                     android:layout_marginStart="8dp"
                     android:drawableStart="@drawable/ic_lightbulb"
-                    android:text="조명/야간" />
+                    android:text="LED" />
 
                 <TextView
                     android:id="@+id/actPreset"

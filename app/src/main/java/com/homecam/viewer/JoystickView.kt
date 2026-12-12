@@ -11,11 +11,11 @@ import android.graphics.Shader
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
-import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.min
 
-/** 둥근 방향 조이스틱. 손잡이를 끌거나 화살표 쪽을 누르면 그 방향을 알려줌 (떼면 null) */
+/** 둥근 방향 조이스틱. 8방향 (대각: upleft, upright, downleft, downright). 떼면 null */
 class JoystickView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null,
 ) : View(context, attrs) {
@@ -65,10 +65,11 @@ class JoystickView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, radius, rimPaint)
         val a = radius * 0.11f
         val d = radius * 0.72f
-        drawArrow(canvas, cx, cy - d, 0f, -1f, a, dir == "up")
-        drawArrow(canvas, cx, cy + d, 0f, 1f, a, dir == "down")
-        drawArrow(canvas, cx - d, cy, -1f, 0f, a, dir == "left")
-        drawArrow(canvas, cx + d, cy, 1f, 0f, a, dir == "right")
+        val dd = dir ?: ""
+        drawArrow(canvas, cx, cy - d, 0f, -1f, a, dd.startsWith("up"))
+        drawArrow(canvas, cx, cy + d, 0f, 1f, a, dd.startsWith("down"))
+        drawArrow(canvas, cx - d, cy, -1f, 0f, a, dd.endsWith("left"))
+        drawArrow(canvas, cx + d, cy, 1f, 0f, a, dd.endsWith("right"))
         knobPaint.shader = RadialGradient(
             knobX - knobR * 0.3f, knobY - knobR * 0.4f, knobR * 1.4f,
             intArrayOf(0xFF8A97A8.toInt(), 0xFF46546A.toInt()), null, Shader.TileMode.CLAMP,
@@ -104,9 +105,9 @@ class JoystickView @JvmOverloads constructor(
                 }
                 knobX = cx + dx
                 knobY = cy + dy
+                // 8칸 (45도씩): 오른쪽부터 반시계 방향
                 val newDir = if (dist < radius * 0.25f) null
-                else if (abs(dx) > abs(dy)) (if (dx < 0) "left" else "right")
-                else (if (dy < 0) "up" else "down")
+                else DIRS[((Math.toDegrees(atan2(-dy.toDouble(), dx.toDouble())) + 360 + 22.5) / 45).toInt() % 8]
                 setDir(newDir)
                 invalidate()
             }
@@ -131,5 +132,9 @@ class JoystickView @JvmOverloads constructor(
 
     init {
         setBackgroundColor(Color.TRANSPARENT)
+    }
+
+    companion object {
+        private val DIRS = arrayOf("right", "upright", "up", "upleft", "left", "downleft", "down", "downright")
     }
 }
