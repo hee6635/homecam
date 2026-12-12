@@ -29,8 +29,17 @@ case "$DIR" in
 esac
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 if [ -z "$DIR" ]; then echo '{"ok":false,"error":"bad dir"}'; exit 0; fi
-if ! pidof ptzd >/dev/null && ! pidof motord >/dev/null; then echo '{"ok":false,"error":"motord not running"}'; exit 0; fi
-# answers at once; the newest command replaces whatever is still moving
+if [ -f /tmp/motor/calibrating ]; then echo '{"ok":false,"error":"calibrating"}'; exit 0; fi
+# ptzd running (it writes /tmp/motor/ready): hand it the command right here, shell builtins only,
+# no other process. A joystick sends this several times a second from every phone, and a pile of
+# processes once ran the camera out of memory (the hardware watchdog then reboots it).
+if [ -f /tmp/motor/ready ]; then
+    if [ "$DIR" = stop ]; then echo stop > /tmp/motor/event; else echo "run $DIR" > /tmp/motor/event; fi
+    read H V < /tmp/motor/pos
+    echo "{\"ok\":true,\"h\":$H,\"v\":$V}"
+    exit 0
+fi
+if ! pidof motord >/dev/null; then echo '{"ok":false,"error":"motor daemon not running"}'; exit 0; fi
 /mnt/data/bin/camctl.sh move "$DIR" "$STEPS"
 case $? in
     0) read H V < /tmp/motor/pos; echo "{\"ok\":true,\"h\":$H,\"v\":$V}" ;;
