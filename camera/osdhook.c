@@ -343,3 +343,20 @@ int play_sound(void *buf, int len)
     }
     return r;
 }
+
+/* While /tmp/noaec exists, fetch_av's echo canceller is not switched on for speaker playback
+ * (test: is AEC what makes talk audio choppy?). Calls are logged to /tmp/playlog. */
+static int pass4(const char *name, u32 a, u32 b, u32 c, u32 d)
+{
+    typedef int (*fn4)(u32, u32, u32, u32);
+    fn4 real = (fn4)dlsym(RTLD_NEXT, name);
+    int skip = !access("/tmp/noaec", F_OK);
+    if (!access("/tmp/playlog.on", F_OK)) {
+        FILE *f = fopen("/tmp/playlog", "a");
+        if (f) { fprintf(f, "%s(%u,%u)%s\n", name, a, b, skip ? " skipped" : ""); fclose(f); }
+    }
+    if (skip || !real) return 0;
+    return real(a, b, c, d);
+}
+int enable_aec(u32 a, u32 b, u32 c, u32 d) { return pass4("enable_aec", a, b, c, d); }
+int disable_aec(u32 a, u32 b, u32 c, u32 d) { return pass4("disable_aec", a, b, c, d); }
