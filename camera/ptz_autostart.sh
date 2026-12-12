@@ -22,4 +22,8 @@ fi
 if ! ps | grep -q '[c]amidle.sh'; then
   ( setsid /mnt/data/bin/camidle.sh >/dev/null 2>&1 </dev/null & )
 fi
+# two-way talk: plays the app's voice on the speaker (port 8556)
+if [ -x /mnt/data/bin/talkd ] && ! pidof talkd >/dev/null 2>&1; then
+  ( setsid /mnt/data/bin/talkd >/dev/null 2>&1 </dev/null & )
+fi
 exit 0

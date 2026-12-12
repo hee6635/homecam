@@ -1,12 +1,12 @@
 /*
  * talkd: plays the 홈캠 app's voice on the camera speaker (two-way talk).
  *
- * The app connects to TCP port 8556 and sends raw audio: 16-bit little-endian PCM, 8 kHz, mono,
- * in real time. talkd hands it to fetch_av in 640-byte (40 ms) messages on /run/audio_play
- * (fetch_av queues each message and plays it with MI_AO). One talker at a time; a new
- * connection waits until the current talker stops.
+ * The app connects to TCP port 8556 and sends raw audio while the talk button is held: 16-bit
+ * little-endian PCM, 8 kHz, mono, in real time. talkd converts it as /mnt/data/etc/talk.conf
+ * says (see read_conf) and hands it to fetch_av as messages on /run/audio_play (fetch_av queues
+ * each message and plays it with play_sound / MI_AO). One talker at a time. Log: /tmp/talk.log.
  *
- * Test: talkd -t [-r rate] [-c chunk bytes] [-b prebuffer messages] plays a 2 s 440 Hz tone.
+ * Test: talkd -t [-c chunk bytes] [-b prebuffer messages] plays a 2 s 440 Hz A-law tone.
  */
 #include <dlfcn.h>
 #include <errno.h>
@@ -15,6 +15,7 @@
 #include <netinet/tcp.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -136,24 +137,104 @@ static void tone(int chunk, int pre)
     }
     LOG("tone: chunk %d pre %d, %d messages", chunk, pre, frames);
 }
-static int read_full(int fd, uint8_t *p, int n)
+/* ---- settings: /mnt/data/etc/talk.conf, read again for every talker, so the sound can be
+ * tuned on the camera without an app update. Lines key=value:
+ *   fmt=pcm|alaw   what is sent to fetch_av (the app always sends PCM16 8 kHz mono)
+ *   chunk=N        bytes per message to fetch_av
+ *   pre=N          messages collected before the first one is sent (cushion against gaps)
+ *   gain=P         volume in percent (100 = as recorded)
+ *   aec=on|off     fetch_av's echo canceller while talking (off needs libosdhook /tmp/noaec) */
+struct conf { int alaw, chunk, pre, gain, aec; };
+
+static void read_conf(struct conf *c)
 {
-    int got = 0;
-    while (got < n) {
-        int r = (int)recv(fd, p + got, n - got, 0);
-        if (r <= 0) return got;
-        got += r;
+    c->alaw = 0; c->chunk = 2048; c->pre = 2; c->gain = 100; c->aec = 1;
+    FILE *f = fopen("/mnt/data/etc/talk.conf", "r");
+    if (!f) return;
+    char line[128];
+    while (fgets(line, sizeof line, f)) {
+        char *v = strchr(line, '=');
+        if (!v) continue;
+        *v++ = 0;
+        if (!strcmp(line, "fmt")) c->alaw = !strncmp(v, "alaw", 4);
+        else if (!strcmp(line, "chunk")) c->chunk = atoi(v);
+        else if (!strcmp(line, "pre")) c->pre = atoi(v);
+        else if (!strcmp(line, "gain")) c->gain = atoi(v);
+        else if (!strcmp(line, "aec")) c->aec = strncmp(v, "off", 3) != 0;
     }
-    return got;
+    fclose(f);
+    if (c->chunk < 64) c->chunk = 64;
+    if (c->chunk > 16000) c->chunk = 16000;
+    if (c->pre < 0) c->pre = 0;
+    if (c->pre > 20) c->pre = 20;
+    if (c->gain < 0) c->gain = 0;
+    if (c->gain > 800) c->gain = 800;
+}
+
+static FILE *g_log;
+static void tlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void tlog(const char *fmt, ...)
+{
+    if (!g_log) g_log = fopen("/tmp/talk.log", "a");
+    if (!g_log) return;
+    time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
+    fprintf(g_log, "%02d:%02d:%02d ", tm.tm_hour, tm.tm_min, tm.tm_sec);
+    va_list ap; va_start(ap, fmt); vfprintf(g_log, fmt, ap); va_end(ap);
+    fputc('\n', g_log); fflush(g_log);
+}
+
+static void talk(int c)
+{
+    struct conf cf;
+    read_conf(&cf);
+    if (cf.aec) unlink("/tmp/noaec"); else { FILE *f = fopen("/tmp/noaec", "w"); if (f) fclose(f); }
+    tlog("talker connected: fmt=%s chunk=%d pre=%d gain=%d aec=%s", cf.alaw ? "alaw" : "pcm", cf.chunk, cf.pre, cf.gain, cf.aec ? "on" : "off");
+    FILE *f = fopen("/tmp/talking", "w"); if (f) fclose(f);
+    send_msg("SOUND_UNBAN", 11);
+
+    static uint8_t out[16000 * (20 + 1)];          /* room for the cushion + one message */
+    int olen = 0, started = 0;
+    unsigned long in_bytes = 0, msgs = 0;
+    long peak = 0;
+    int16_t in[512];
+    int carry = 0;                                  /* odd byte left from the last read */
+    uint8_t *inb = (uint8_t *)in;
+    for (;;) {
+        int r = (int)recv(c, inb + carry, sizeof in - carry, 0);
+        if (r <= 0) break;
+        in_bytes += r;
+        int n = (r + carry) / 2;
+        carry = (r + carry) & 1;
+        for (int i = 0; i < n; i++) {
+            long v = (long)in[i] * cf.gain / 100;
+            if (v > 32767) v = 32767;
+            if (v < -32768) v = -32768;
+            if (v > peak) peak = v; else if (-v > peak) peak = -v;
+            if (cf.alaw) out[olen++] = alaw((int16_t)v);
+            else { out[olen++] = (uint8_t)(v & 0xff); out[olen++] = (uint8_t)((v >> 8) & 0xff); }
+        }
+        if (carry) inb[0] = inb[n * 2];
+        if (!started && olen >= cf.chunk * (cf.pre + 1)) started = 1;
+        int sent = 0;
+        while (started && olen - sent >= cf.chunk) {
+            send_msg(out + sent, cf.chunk);
+            sent += cf.chunk;
+            msgs++;
+        }
+        if (sent) { memmove(out, out + sent, olen - sent); olen -= sent; }
+        if (olen > (int)sizeof out - 2048) olen = 0;   /* never: bounded by chunk * (pre + 1) */
+    }
+    if (olen > 0 && started) { send_msg(out, olen); msgs++; }
+    unlink("/tmp/talking");
+    tlog("talker gone: %.1f s of voice, %lu messages, peak %ld", in_bytes / 16000.0, msgs, peak);
 }
 
 int main(int argc, char **argv)
 {
-    int port = 8556, test = 0, rate = 8000, chunk = CHUNK, pre = 0;
+    int port = 8556, test = 0, chunk = 1024, pre = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-p") && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-t")) test = 1;
-        else if (!strcmp(argv[i], "-r") && i + 1 < argc) rate = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-c") && i + 1 < argc) chunk = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-b") && i + 1 < argc) pre = atoi(argv[++i]);
     }
@@ -165,33 +246,21 @@ int main(int argc, char **argv)
     sleep_us(200000);
     send_msg("SOUND_UNBAN", 11);
 
-    if (test) { (void)rate; tone(chunk, pre); sleep_us(500000); return 0; }
+    if (test) { tone(chunk, pre); sleep_us(500000); return 0; }
 
     int ls = socket(AF_INET, SOCK_STREAM, 0), one = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_ANY);
     if (bind(ls, (struct sockaddr *)&a, sizeof a) || listen(ls, 2)) { LOG("listen %d: %s", port, strerror(errno)); return 1; }
-    LOG("listening on %d", port);
+    tlog("talkd listening on %d", port);
     for (;;) {
         int c = accept(ls, NULL, NULL);
         if (c < 0) continue;
         setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-        struct timeval tv = {5, 0};                  /* a silent talker for 5 s is gone */
+        struct timeval tv = {3, 0};                  /* a talker silent for 3 s is gone */
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-        LOG("talker connected");
-        FILE *f = fopen("/tmp/talking", "w"); if (f) fclose(f);
-        send_msg("SOUND_UNBAN", 11);
-        uint8_t buf[CHUNK];
-        unsigned long n = 0;
-        for (;;) {
-            int r = read_full(c, buf, CHUNK);
-            if (r < CHUNK) break;
-            send_msg(buf, CHUNK);
-            n++;
-        }
+        talk(c);
         close(c);
-        unlink("/tmp/talking");
-        LOG("talker gone after %lu chunks (%.1f s)", n, n * 0.04);
     }
 }
