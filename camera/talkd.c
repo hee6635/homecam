@@ -126,7 +126,9 @@ static long play_index(long t)
     unsigned n = g_play_n;
     for (unsigned k = 0; k < 128 && k < n; k++) {
         const struct played *p = &g_play[(n - 1 - k) % 128];
-        if (p->start_ms <= t) return t < p->start_ms + p->len / 8 ? p->idx + (t - p->start_ms) * 8 : -1;
+        /* past the end of a played chunk come the app samples that were skipped as silence, so
+         * keep counting (the app has them as zeros); the real speaker also lags this estimate */
+        if (p->start_ms <= t) return p->idx + (t - p->start_ms) * 8;
     }
     return -1;
 }
