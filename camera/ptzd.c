@@ -55,6 +55,9 @@ typedef int (*fn1_t)(int);
 static fn0_t m_init, m_exit;
 static fn1_t h_dir, h_dist, h_start, v_dir, v_dist, v_start;
 static fn0_t h_pos, h_move, h_stop, v_pos, v_move, v_stop;
+static fn1_t v_setpos;
+static int (*spi_rd)(int reg, uint16_t *val);
+static int (*spi_wr)(int reg, int val);
 
 /* the newest command; the worker compares seq to notice a new one */
 enum { C_NONE, C_COUNT, C_RUN, C_STOP };
@@ -122,36 +125,57 @@ static void calibrate(void)
 
 /* ---- worker: drives the motors ----------------------------------------------------------- */
 /*
- * Diagonal: one pan step and one tilt step in turn, each with the library's own start/move/stop.
- * (Both motors sit on one driver chip and step on the same pulse, but running them together
- * does not keep count: tried on 2026-12-12, the pan motor moves by the time it is switched on,
- * about 2.4 steps per 120 ms tilt step, so the position was lost.) The library also switches
- * the other motor off in motor_X_start on purpose.
+ * Diagonal: both motors run at once, without stopping. They sit on one MS41909 driver chip and
+ * step on the same VDFZ pulse while their channel is switched on, and each moves by the time it
+ * is on: pan 1 step per 50 ms, tilt 1 step per 120 ms (motor_v_move waits that long). So with
+ * 50 ms pulses pan counts 1 step a pulse and tilt 5/12 of a step; the tilt is kept in twelfths
+ * (Vq) and V is that rounded. (Tried 2026-12-12: pulsing at the tilt pace made pan move 2.4
+ * steps a pulse; pan and tilt one step in turn kept count but shook the camera.)
+ * motor_X_start switches the other channel off, so the tilt channel is switched on here first
+ * (the register bits motor_v_start writes), then motor_h_start; the library's tilt count is set
+ * afterwards.
  */
+static int Vq;                   /* tilt in 1/12 steps (V = Vq / 12 rounded) */
+static int diag_libv, diag_v0;
+
 static int axis_ok(int d, int pos, int lo, int hi)
 {
     return d > 0 ? pos < hi : d < 0 ? pos > lo : 0;
 }
 
+static int round12(int q)
+{
+    return q >= 0 ? (q + 6) / 12 : -((-q + 6) / 12);
+}
+
 static int motors_start(int mh, int mv)
 {
-    if (mh && mv) return 0;                /* started per step */
+    if (mh && mv) {
+        uint16_t r = 0;
+        diag_libv = v_pos();
+        diag_v0 = V;
+        v_dir(mv > 0);
+        if (spi_rd(0x24, &r) != 0) return -1;
+        r = (r & 0xfd00) | 0x4ff;
+        spi_wr(0x24, r);
+        return h_start(mh > 0);
+    }
     if (mh) return h_start(mh > 0);
+    Vq = V * 12;                         /* whole steps from here on */
     return v_start(mv > 0);
 }
 
 static void motors_step(int mh, int mv)
 {
     if (mh && mv) {
-        if (h_start(mh > 0) == 0) { h_move(); H += mh; }
-        h_stop();
-        write_pos();
-        if (v_start(mv > 0) == 0) { v_move(); V += mv; }
-        v_stop();
+        h_move();                        /* one pulse: pan 1 step, tilt 5/12 */
+        H += mh;
+        Vq += 5 * mv;
+        V = round12(Vq);
     } else if (mh) {
         h_move(); H += mh;
     } else {
-        v_move(); V += mv;
+        v_move(); V += mv; Vq = V * 12;
     }
     write_pos();
 }
@@ -159,8 +183,18 @@ static void motors_step(int mh, int mv)
 static void motors_stop(int mh, int mv, int steps)
 {
     (void)steps;
-    if (mh && mv) return;                  /* already stopped after each step */
-    if (mh) h_stop(); else v_stop();
+    if (mh && mv) {
+        h_stop();
+        v_stop();
+        int lv = diag_libv + (V - diag_v0);
+        if (lv < 0) lv = 0;
+        if (lv > 36) lv = 36;
+        v_setpos(lv);
+    } else if (mh) {
+        h_stop();
+    } else {
+        v_stop();
+    }
 }
 static void *worker(void *arg)
 {
@@ -290,6 +324,9 @@ int main(int argc, char **argv)
     v_pos = (fn0_t)sym(lib, "motor_v_position_get");
     v_move = (fn0_t)sym(lib, "motor_v_move");
     v_stop = (fn0_t)sym(lib, "motor_v_stop");
+    v_setpos = (fn1_t)sym(lib, "motor_v_position_set");
+    spi_rd = (int (*)(int, uint16_t *))sym(lib, "spi_read");
+    spi_wr = (int (*)(int, int))sym(lib, "spi_write");
 
     mkdir(DIR_MOTOR, 0755);
     unlink(READY_FILE);
@@ -300,6 +337,7 @@ int main(int argc, char **argv)
         FILE *f = fopen(POS_FILE, "r");      /* restarted without calibration: trust the file */
         if (f) { if (fscanf(f, "%d %d", &H, &V) != 2) H = V = 0; fclose(f); }
     }
+    Vq = V * 12;
     write_file(READY_FILE, "1\n");
 
     int fd = open(EV_FILE, O_WRONLY | O_CREAT, 0644);
