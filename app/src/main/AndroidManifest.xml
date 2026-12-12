@@ -6,13 +6,6 @@
     <!-- 앱 안에서 새 버전 APK 설치 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Tailscale 로그인 창(커스텀 탭)을 열 브라우저 찾기 -->
-    <queries>
-        <intent>
-            <action android:name="android.support.customtabs.action.CustomTabsService" />
-        </intent>
-    </queries>
-
     <application
         android:allowBackup="false"
         android:icon="@android:drawable/ic_menu_camera"

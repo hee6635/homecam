@@ -154,6 +154,44 @@ func LoginURL() (string, error) {
 	}
 }
 
+// LoginWithKey logs in with an auth key made in the Tailscale admin page (Settings → Keys),
+// with no browser. Restarts the node with the key and waits up to 40 s until it is connected.
+// The key is not kept anywhere: after this the login lives in dir like a normal login.
+func LoginWithKey(dir, hostname, key string) error {
+	mu.Lock()
+	if srv != nil {
+		srv.Close()
+		srv = nil
+	}
+	os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
+	s := &tsnet.Server{
+		Dir:      dir,
+		Hostname: hostname,
+		AuthKey:  key,
+		Logf:     func(string, ...any) {},
+	}
+	if err := s.Start(); err != nil {
+		startErr = err.Error()
+		mu.Unlock()
+		return err
+	}
+	srv = s
+	startErr = ""
+	mu.Unlock()
+	go acceptRoutes()
+
+	until := time.Now().Add(40 * time.Second)
+	st := ""
+	for time.Now().Before(until) {
+		st = State()
+		if st == "Running" {
+			return nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return errors.New("not connected (state " + st + "): check the key")
+}
+
 // Logout signs this phone out of the tailnet.
 func Logout() error {
 	mu.Lock()

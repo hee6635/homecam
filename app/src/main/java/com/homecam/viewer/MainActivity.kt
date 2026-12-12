@@ -904,22 +904,8 @@ class MainActivity : Activity() {
                 Thread { Remote.logout(); ui.post { showTs() } }.start()
                 return@setOnClickListener
             }
-            tsInfo.text = "로그인 페이지를 여는 중…"
-            Thread {
-                val res = runCatching { Remote.loginUrl(applicationContext) }
-                ui.post {
-                    res.onSuccess { url ->
-                        prefs.remoteOn = true
-                        if (url.isNotEmpty()) {
-                            toast("로그인하고 '연결(Connect)'을 누른 뒤 ✕ 로 닫아주세요")
-                            openLoginTab(url)
-                        }
-                        showTs()
-                    }.onFailure { tsInfo.text = "로그인 페이지를 못 열었어요: ${it.message}" }
-                }
-            }.start()
+            showKeyLogin { showTs() }
         }
-
         // 녹화 방식: 카메라 rec.cgi 에서 읽어오고, 저장할 때 바뀌었으면 보냄
         box.addView(TextView(this).apply { text = "녹화"; setPadding(0, pad, 0, 0) })
         val recModes = listOf("off" to "끔", "sd" to "SD카드 (카메라에 24시간 녹화)", "ha" to "홈어시스턴트")
@@ -1034,7 +1020,7 @@ class MainActivity : Activity() {
         val tsTick = object : Runnable {
             override fun run() {
                 if (!dlg.isShowing) return
-                if (tsInfo.text != "로그인 페이지를 여는 중…") showTs()
+                showTs()
                 ui.postDelayed(this, 1_000)
             }
         }
@@ -1042,23 +1028,60 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Tailscale 로그인 페이지를 앱 위에 뜨는 브라우저 창(커스텀 탭)으로 엶. 브라우저를 직접
-     * 지정해서, 폰에 깔린 Tailscale 앱이 주소를 가로채지 않게 함. (앱 안 WebView 는 구글
-     * 로그인이 막혀 있어서 안 씀)
+     * 인증 키로 로그인: Tailscale 관리 페이지에서 키를 하나 만들어 붙여넣기만 하면 됨.
+     * (브라우저 로그인은 폰의 Tailscale 앱이 주소를 가로채서 앱 밖으로 나가 버림)
      */
-    private fun openLoginTab(url: String) {
-        val uri = Uri.parse(url)
-        val tab = androidx.browser.customtabs.CustomTabsIntent.Builder()
-            .setShowTitle(true)
-            .build()
-        val pkg = androidx.browser.customtabs.CustomTabsClient.getPackageName(this, null)
-        if (pkg != null) tab.intent.setPackage(pkg)
-        try {
-            tab.launchUrl(this, uri)
-        } catch (e: Exception) {
-            startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri).setPackage(pkg))
+    private fun showKeyLogin(done: () -> Unit) {
+        val keysPage = "https://login.tailscale.com/admin/settings/keys"
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
+        box.addView(TextView(this).apply {
+            text = "처음 한 번만 하면 돼요.\n\n" +
+                "1. 크롬에서 아래 주소를 열어요 (주소 복사 → 크롬 주소창에 붙여넣기)\n" +
+                "   $keysPage\n" +
+                "2. 'Generate auth key…' → 그대로 'Generate key'\n" +
+                "3. 나온 키(tskey-auth-…)를 'Copy' 하고 여기 붙여넣기 → 로그인"
+        })
+        box.addView(android.widget.Button(this).apply {
+            text = "주소 복사"
+            setOnClickListener {
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Tailscale keys", keysPage))
+                toast("주소를 복사했어요. 크롬 주소창에 붙여넣어 주세요")
+            }
+        })
+        val keyField = EditText(this).apply {
+            hint = "tskey-auth-…"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            box.addView(this)
+        }
+        val info = TextView(this).apply { setTextColor(0xFF8A97A8.toInt()); box.addView(this) }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("밖에서 보기 · Tailscale 로그인")
+            .setView(box)
+            .setPositiveButton("로그인", null)
+            .setNegativeButton("닫기", null)
+            .show()
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val key = keyField.text.toString().trim()
+            if (!key.startsWith("tskey-")) { info.text = "tskey- 로 시작하는 키를 붙여넣어 주세요"; return@setOnClickListener }
+            info.text = "연결하는 중… (최대 40초)"
+            it.isEnabled = false
+            Thread {
+                val res = runCatching { Remote.loginWithKey(applicationContext, key) }
+                ui.post {
+                    it.isEnabled = true
+                    res.onSuccess {
+                        prefs.remoteOn = true
+                        toast("로그인했어요. 이제 밖에서도 볼 수 있어요")
+                        dlg.dismiss()
+                        done()
+                    }.onFailure { e -> info.text = "로그인 못 했어요: ${e.message}" }
+                }
+            }.start()
         }
     }
+
 
     private fun recStatusText(st: JSONObject): String {
         val sd = if (st.optBoolean("sd")) {

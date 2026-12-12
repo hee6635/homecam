@@ -62,7 +62,6 @@ android {
 dependencies {
     implementation("org.videolan.android:libvlc-all:3.6.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("androidx.browser:browser:1.8.0")   // 앱 안 로그인 창 (Tailscale)
     // Tailscale 연결 (tsbridge/, CI 에서 gomobile 로 만듦)
     implementation(files("libs/tsbridge.aar"))
 }

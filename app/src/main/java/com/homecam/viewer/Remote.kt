@@ -27,10 +27,16 @@ object Remote {
         runCatching { tsbridge.Tsbridge.state(); true }.getOrElse { false }
     }
 
+    private fun dir(ctx: Context) = java.io.File(ctx.filesDir, "tailscale").apply { mkdirs() }.absolutePath
+    private val name get() = "homecam-" + Build.MODEL.lowercase().replace(Regex("[^a-z0-9-]"), "-")
+
     private fun start(ctx: Context) {
-        val dir = java.io.File(ctx.filesDir, "tailscale").apply { mkdirs() }
-        val name = "homecam-" + Build.MODEL.lowercase().replace(Regex("[^a-z0-9-]"), "-")
-        tsbridge.Tsbridge.start(dir.absolutePath, name)
+        tsbridge.Tsbridge.start(dir(ctx), name)
+    }
+
+    /** Tailscale 관리 페이지에서 만든 인증 키로 로그인 (브라우저 없이). 백그라운드에서 부를 것, 실패하면 예외 */
+    fun loginWithKey(ctx: Context, key: String) {
+        tsbridge.Tsbridge.loginWithKey(dir(ctx), name, key.trim())
     }
 
     /** "Running" = 연결됨, "NeedsLogin" = 로그인 필요, "Off" = 아직 안 켬 … */
