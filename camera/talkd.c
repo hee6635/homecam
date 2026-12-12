@@ -260,21 +260,39 @@ static void talk(int c)
     int16_t in[512];
     int carry = 0;                                  /* odd byte left from the last read */
     uint8_t *inb = (uint8_t *)in;
+    /* the app may start with "ALW1": then it sends A-law (half the data, for slow links) */
+    int in_alaw = 0;
+    {
+        uint8_t hdr[4]; int got = 0;
+        while (got < 4) { int r = (int)recv(c, hdr + got, 4 - got, MSG_PEEK); if (r <= 0) break; got = r; if (got < 4) sleep_us(5000); }
+        if (got == 4 && !memcmp(hdr, "ALW1", 4)) { recv(c, hdr, 4, 0); in_alaw = 1; }
+    }
+    tlog("input: %s", in_alaw ? "A-law" : "PCM16");
+    static int16_t dec[1024];
     for (;;) {
         int r = (int)recv(c, inb + carry, sizeof in - carry, 0);
         if (r <= 0) break;
-        in_bytes += r;
-        int n = (r + carry) / 2;
-        carry = (r + carry) & 1;
+        int n;
+        const int16_t *src;
+        if (in_alaw) {
+            in_bytes += 2L * r;                         /* counted as PCM bytes (seconds stay right) */
+            for (int i = 0; i < r; i++) dec[i] = alaw_dec(inb[i]);
+            n = r; src = dec;
+        } else {
+            in_bytes += r;
+            n = (r + carry) / 2;
+            carry = (r + carry) & 1;
+            src = in;
+        }
         for (int i = 0; i < n; i++) {
-            long v = (long)in[i] * cf.gain / 100;
+            long v = (long)src[i] * cf.gain / 100;
             if (v > 32767) v = 32767;
             if (v < -32768) v = -32768;
             if (v > peak) peak = v; else if (-v > peak) peak = -v;
             if (cf.alaw) out[olen++] = alaw((int16_t)v);
             else { out[olen++] = (uint8_t)(v & 0xff); out[olen++] = (uint8_t)((v >> 8) & 0xff); }
         }
-        if (carry) inb[0] = inb[n * 2];
+        if (!in_alaw && carry) inb[0] = inb[n * 2];
         if (!started && olen >= cf.chunk * (cf.pre + 1)) started = 1;
         int sent = 0;
         while (started && olen - sent >= cf.chunk) {

@@ -41,6 +41,8 @@ object Talk {
     @Volatile private var running = false
     @Volatile private var sock: Socket? = null
     @Volatile private var duckUntil = 0L
+    @Volatile private var txThread: Thread? = null
+    @Volatile private var sentDropped = 0L
     @Volatile var speaking = false
         private set
 
@@ -58,6 +60,7 @@ object Talk {
     fun start(ctx: Context, host: String, port: Int, onEnd: (String?) -> Unit) {
         if (running) return
         running = true
+        sentDropped = 0
         val am = ctx.getSystemService(AudioManager::class.java)
         Thread {
             var err: String? = null
@@ -91,11 +94,26 @@ object Talk {
 
                 val s = Socket().apply {
                     tcpNoDelay = true
+                    sendBufferSize = 2048                 // 느린 연결에서 내 목소리가 쌓이지 않게
                     connect(InetSocketAddress(host, port), 3000)
                 }
                 sock = s
                 val input = s.getInputStream()
                 val out = s.getOutputStream()
+                out.write("ALW1".toByteArray())          // A-law 로 보냄 (PCM 의 절반)
+
+                // 보내기는 따로: 연결이 느려 밀리면 오래된 소리부터 버림 (지연이 쌓이지 않게)
+                val q = java.util.concurrent.ArrayBlockingQueue<ByteArray>(4)
+                val tx = Thread {
+                    try {
+                        while (running) {
+                            val f = q.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                            out.write(f)
+                        }
+                    } catch (_: Throwable) { }
+                    running = false
+                }.apply { start() }
+                txThread = tx
 
                 // 카메라 소리 받기 → 바로 틀기
                 val t = track
@@ -129,15 +147,14 @@ object Talk {
                     } catch (_: Throwable) { }
                     val secs = (System.currentTimeMillis() - t0) / 1000.0
                     lastStats = String.format(java.util.Locale.US,
-                        "talk %.1f s: camera audio in %.1f s, played %.1f s, dropped %.1f s, max phone backlog %d ms, head %d, written %d, track latency? state=%d",
-                        secs, bytesIn / 8000.0, written / 8000.0, dropped / 8000.0, maxBacklog * 1000 / RATE,
-                        t.playbackHeadPosition, written, t.playState)
+                        "talk %.1f s via %s: camera audio in %.1f s, played %.1f s, dropped %.1f s, max phone backlog %d ms; my voice frames dropped %d",
+                        secs, if (Remote.via) "tailscale" else "home", bytesIn / 8000.0, written / 8000.0, dropped / 8000.0,
+                        maxBacklog * 1000 / RATE, sentDropped)
                     running = false
                 }.apply { start() }
 
                 // 내 목소리 보내기 (말할 때만; 조용할 땐 0 을 보내 카메라 스피커 잡음을 막음)
                 val buf = ShortArray(FRAME)
-                val bytes = ByteArray(FRAME * 2)
                 var floor = 300.0
                 var hangUntil = 0L
                 rec.startRecording()
@@ -152,12 +169,9 @@ object Talk {
                     if (rms > maxOf(600.0, floor * 3)) hangUntil = now + HANG_MS
                     speaking = now < hangUntil
                     if (speaking) duckUntil = now + DUCK_TAIL_MS
-                    for (i in 0 until n) {
-                        val v = if (speaking) buf[i].toInt() else 0
-                        bytes[2 * i] = (v and 0xff).toByte()
-                        bytes[2 * i + 1] = ((v shr 8) and 0xff).toByte()
-                    }
-                    out.write(bytes, 0, 2 * n)
+                    val frame = ByteArray(n)
+                    for (i in 0 until n) frame[i] = alaw(if (speaking) buf[i].toInt() else 0)
+                    while (!q.offer(frame)) { q.poll(); sentDropped++ }
                 }
             } catch (t: Throwable) {
                 if (running) err = t.message ?: t.javaClass.simpleName
@@ -167,6 +181,7 @@ object Talk {
                 runCatching { sock?.close() }
                 sock = null
                 runCatching { rx?.join(1000) }
+                runCatching { txThread?.join(500) }
                 runCatching { rec?.stop() }
                 runCatching { rec?.release() }
                 runCatching { aec?.release() }
@@ -199,6 +214,19 @@ object Talk {
             if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice() else am.isSpeakerphoneOn = savedSpeaker
             am.mode = savedMode
         }
+    }
+
+    /** 16비트 → G.711 A-law */
+    private fun alaw(pcm: Int): Byte {
+        var v = pcm
+        val sign = if (v < 0) 0x00 else 0x80
+        if (v < 0) v = -v - 1
+        if (v > 32635) v = 32635
+        var exp = 7
+        var m = 0x4000
+        while (exp > 0 && (v and m) == 0) { exp--; m = m shr 1 }
+        val mant = if (exp > 0) (v shr (exp + 3)) and 0x0f else (v shr 4) and 0x0f
+        return ((sign or (exp shl 4) or mant) xor 0x55).toByte()
     }
 
     /** G.711 A-law → 16비트 */
