@@ -39,6 +39,7 @@ if [ -f /tmp/motor/calibrating ]; then echo '{"ok":false,"error":"calibrating"}'
 # ptzd running (it writes /tmp/motor/ready): hand it the command right here, shell builtins only,
 # no other process. A joystick sends this several times a second from every phone, and a pile of
 # processes once ran the camera out of memory (the hardware watchdog then reboots it).
+[ -f /tmp/cam_parked ] && rm -f /tmp/cam_parked    # moved by hand: no home button
 if [ -f /tmp/motor/ready ]; then
     if [ "$DIR" = stop ]; then echo stop > /tmp/motor/event; else echo "run $DIR" > /tmp/motor/event; fi
     read H V < /tmp/motor/pos

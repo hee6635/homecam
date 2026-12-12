@@ -119,6 +119,11 @@ class MainActivity : Activity() {
             zoomChip.text = String.format(Locale.US, "%.1f× ✕", s)
         }
         zoomChip.setOnClickListener { zoomFrame.resetZoom() }
+        findViewById<View>(R.id.homeChip).setOnClickListener {
+            showHomeChip(false)
+            toast("기본 위치로 돌아가는 중…")
+            camCall("home") { if (it == null) { toast("카메라에 못 보냈어요"); showHomeChip(true) } }
+        }
 
         btnStream.setOnClickListener {
             prefs.useMain = !prefs.useMain
@@ -501,15 +506,18 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 앱을 열 때: LED 상태 표시, 카메라가 절전 중이면 알려줌 (보기 시작하면 카메라가 알아서 깨어남) */
+    /** 절전 위치에 서 있으면 영상 아래에 '기본 위치로 이동' 버튼 (조이스틱을 쓰면 사라짐) */
+    private fun showHomeChip(show: Boolean) {
+        findViewById<View>(R.id.homeChip).visibility = if (show) View.VISIBLE else View.GONE
+    }
+
+    /** 앱을 열 때: LED 상태, 절전 위치에 있으면 기본 위치 버튼 (보기 시작하면 녹화는 알아서 다시 시작) */
     private fun checkCamState() {
         camCall("") { st ->
             if (st == null) return@camCall
             updateLedButton(st.optString("led"))
-            when {
-                st.optBoolean("sleep") -> toast("카메라를 깨우는 중… (기본 위치로 돌아가요)")
-                st.optBoolean("calibrating") -> toast("카메라가 위치를 맞추는 중이에요 (30초쯤)")
-            }
+            showHomeChip(st.optBoolean("parked") && ptzDir == null)
+            if (st.optBoolean("calibrating")) toast("카메라가 위치를 맞추는 중이에요 (30초쯤)")
         }
     }
 
@@ -523,7 +531,7 @@ class MainActivity : Activity() {
                 "지금 위치를 절전 위치로 저장",
             )) { _, which ->
                 when (which) {
-                    0 -> { toast("기본 위치로 돌아가는 중…"); camCall("home") { if (it == null) toast("카메라에 못 보냈어요") } }
+                    0 -> { showHomeChip(false); toast("기본 위치로 돌아가는 중…"); camCall("home") { if (it == null) toast("카메라에 못 보냈어요") } }
                     1 -> camCall("savehome") {
                         toast(if (it != null) "지금 위치를 기본 위치로 저장했어요" else "카메라에 못 보냈어요")
                     }
@@ -716,6 +724,7 @@ class MainActivity : Activity() {
             if (was != null) sendPtzStop()
             return
         }
+        showHomeChip(false)      // 손으로 움직이면 '기본 위치로' 버튼은 치움
         ptzInFlight.set(false)   // 방향이 바뀌면 앞 요청을 기다리지 않고 바로 보냄
         sendPtz(dir)
         ui.postDelayed(ptzRepeat, REPEAT_MS)
@@ -869,12 +878,13 @@ class MainActivity : Activity() {
         val idleModes = listOf(
             "none" to "그대로 두기",
             "home" to "기본 위치로 돌아가기",
-            "sleep" to "절전: 절전 위치로 돌리고 녹화 멈춤 (앱을 열면 다시 깨어남)",
+            "park" to "절전 위치로 돌리기 (녹화는 계속)",
+            "sleep" to "절전: 절전 위치로 돌리고 녹화 멈춤 (앱을 열면 녹화 다시 시작)",
         )
         val idleButtons = radios("화면을 안 볼 때 (홈어시스턴트는 '보는 중'으로 안 침)", idleModes)
-        val idleDelay = field("얼마나 지나면 (초, 10 이상)", "120", true)
+        val idleDelay = field("몇 분 지나면 (분)", "3", true)
         box.addView(TextView(this).apply {
-            text = "기본 위치와 절전 위치는 '프리셋 위치' 버튼에서 저장해요 (절전 위치 처음 값: 천장)"
+            text = "절전 위치에서 앱을 열면 영상 아래에 '기본 위치로 이동' 버튼이 떠요. 기본 위치와 절전 위치는 '프리셋 위치' 버튼에서 저장해요"
             setTextColor(0xFF8A97A8.toInt())
         })
         val ledModes = listOf("off" to "끔", "orange" to "주황", "blue" to "파랑")
@@ -886,7 +896,7 @@ class MainActivity : Activity() {
             (idleButtons + ledButtons).forEach { it.isEnabled = true }
             idleButtons[idleModes.indexOfFirst { it.first == st.optString("idle") }.coerceAtLeast(0)].isChecked = true
             ledButtons[ledModes.indexOfFirst { it.first == st.optString("led") }.coerceAtLeast(0)].isChecked = true
-            idleDelay.setText(st.optInt("delay", 120).toString())
+            idleDelay.setText(((st.optInt("delay", 180) + 59) / 60).toString())
         }
 
         var recLoaded: String? = null
@@ -928,7 +938,7 @@ class MainActivity : Activity() {
                 camLoaded?.let { st ->
                     val q = mutableListOf<String>()
                     val idle = idleButtons.indexOfFirst { it.isChecked }
-                    val delay = idleDelay.text.toString().toIntOrNull()?.coerceIn(10, 86400) ?: st.optInt("delay", 120)
+                    val delay = idleDelay.text.toString().toIntOrNull()?.coerceIn(1, 1440)?.times(60) ?: st.optInt("delay", 180)
                     if (idle >= 0 && (idleModes[idle].first != st.optString("idle") || delay != st.optInt("delay")))
                         q += "idle=${idleModes[idle].first}&delay=$delay"
                     val led = ledButtons.indexOfFirst { it.isChecked }

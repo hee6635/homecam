@@ -133,6 +133,19 @@
                 android:src="@drawable/ic_fullscreen" />
         </LinearLayout>
 
+        <!-- 절전 위치에 있을 때: 기본 위치로 돌아가기 (손으로 움직이면 사라짐) -->
+        <TextView
+            android:id="@+id/homeChip"
+            style="@style/OverlayChip"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_margin="12dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:text="⌂ 기본 위치로 이동"
+            android:visibility="gone" />
+
         <!-- 확대 표시 (누르면 원래대로) -->
         <TextView
             android:id="@+id/zoomChip"
