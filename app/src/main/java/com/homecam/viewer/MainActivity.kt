@@ -156,6 +156,15 @@ class MainActivity : Activity() {
         btnRec.setOnClickListener { toggleRecording() }
         actRec.setOnClickListener { toggleRecording() }
         btnFull.setOnClickListener { toggleFullscreen() }
+        // 세로: 영상 아래 줄
+        findViewById<View>(R.id.barStream).setOnClickListener { btnStream.performClick() }
+        findViewById<View>(R.id.barSound).setOnClickListener { btnSound.performClick() }
+        findViewById<View>(R.id.barFull).setOnClickListener { toggleFullscreen() }
+        // 가로 전체화면: 왼쪽 기능 버튼 = 아래 기능 버튼과 같은 일
+        mapOf(R.id.landTalk to R.id.actTalk, R.id.landShot to R.id.actShot, R.id.landRec to R.id.actRec,
+            R.id.landLight to R.id.actLight, R.id.landPreset to R.id.actPreset).forEach { (land, act) ->
+            findViewById<View>(land).setOnClickListener { findViewById<View>(act).performClick() }
+        }
         findViewById<View>(R.id.actShot).setOnClickListener { takeScreenshot(share = false) }
         findViewById<View>(R.id.btnShare).setOnClickListener { takeScreenshot(share = true) }
         findViewById<View>(R.id.navSettings).setOnClickListener { showSettings() }
@@ -257,16 +266,16 @@ class MainActivity : Activity() {
         applyOrientation()
     }
 
-    /** 전체화면 버튼: 가로로 돌려서 영상만 크게, 다시 누르면 세로 */
+    /** 전체화면 버튼: 가로로 돌려서 영상만 크게, 다시 누르면 세로. 폰을 돌려도 저절로 돌지 않음 */
     private fun toggleFullscreen() {
-        requestedOrientation = if (isLandscape()) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        requestedOrientation = if (isLandscape()) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (isLandscape()) {
-            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             return
         }
         @Suppress("DEPRECATION")
@@ -279,6 +288,15 @@ class MainActivity : Activity() {
         listOf(R.id.header, R.id.controls, R.id.navBar).forEach { findViewById<View>(it).visibility = gone }
         fitControls()
         findViewById<View>(R.id.miniJoystick).visibility = if (land) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.landActions).visibility = if (land) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.overlayRow).visibility = if (land) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.videoBar).visibility = if (land) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.videoBox).let { b ->
+            val blp = b.layoutParams as LinearLayout.LayoutParams
+            blp.height = if (land) 0 else ViewGroup.LayoutParams.WRAP_CONTENT
+            blp.weight = if (land) 1f else 0f
+            b.layoutParams = blp
+        }
         val card = findViewById<View>(R.id.videoCard)
         val lp = card.layoutParams as LinearLayout.LayoutParams
         val m = if (land) 0 else (6 * dp).toInt()        // 세로: 양옆 여백을 줄여 영상을 크게
@@ -316,9 +334,8 @@ class MainActivity : Activity() {
             return v.layoutParams.height.coerceAtLeast(v.height) + m.topMargin + m.bottomMargin
         }
         val avail = c.height + lp.topMargin.coerceAtMost(0).let { -it }
-        var need = c.paddingTop + c.paddingBottom + full(R.id.joystick) + full(R.id.actRow1) + full(R.id.actRow2) + joyLabelH
-        var showLabel = true
-        if (need > avail) { showLabel = false; need -= joyLabelH }
+        val need = c.paddingTop + c.paddingBottom + full(R.id.joystick) + full(R.id.actRow1) + full(R.id.actRow2)
+        val showLabel = false
         val margin = -(need - avail).coerceAtLeast(0)
         val labelVis = if (showLabel) View.VISIBLE else View.GONE
         if (label.visibility != labelVis) label.visibility = labelVis
@@ -569,6 +586,8 @@ class MainActivity : Activity() {
                 else -> 0xFF7F8C9D.toInt()
             })
         tv.alpha = 1f
+        findViewById<ImageButton>(R.id.landTalk).imageTintList = android.content.res.ColorStateList.valueOf(
+            when { speaking -> 0xFFFF4D4D.toInt(); on -> 0xFF2ECC71.toInt(); else -> 0xFFFFFFFF.toInt() })
     }
     @Deprecated("Deprecated in Java")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -684,6 +703,8 @@ class MainActivity : Activity() {
         val mode = recStatus?.optString("mode") ?: ""
         btnRec.setBackgroundResource(if (recording) R.drawable.btn_overlay_on else R.drawable.btn_overlay)
         btnRec.text = if (recording) "녹화 중" else "녹화"
+        findViewById<ImageButton>(R.id.landRec).imageTintList = android.content.res.ColorStateList.valueOf(
+            if (recording) 0xFFFF4D4D.toInt() else 0xFFFFFFFF.toInt())
         actRec.text = when {
             mode == "sd" && recording -> "SD 녹화 중"
             mode == "sd" -> "SD 녹화"
@@ -800,10 +821,12 @@ class MainActivity : Activity() {
             getDrawable(if (prefs.soundOn) R.drawable.ic_volume_up else R.drawable.ic_volume_off), null, null, null)
         sizeIcons(btnSound, 15)
         btnSound.text = if (prefs.soundOn) "오디오" else "음소거"
+        findViewById<ImageButton>(R.id.barSound).setImageResource(if (prefs.soundOn) R.drawable.ic_volume_up else R.drawable.ic_volume_off)
     }
 
     private fun updateStreamLabel() {
         btnStream.text = if (prefs.useMain) "FHD 1080p" else "저지연"
+        findViewById<TextView>(R.id.barStream).text = if (prefs.useMain) "FHD" else "저지연"
         if (::statusLine.isInitialized) updateStatusLine()
     }
 

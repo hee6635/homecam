@@ -17,10 +17,11 @@
             android:id="@+id/title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="center"
+            android:layout_gravity="center_vertical|start"
+            android:layout_marginStart="20dp"
             android:text="🏠 홈캠"
             android:textColor="#F2F5F9"
-            android:textSize="19sp"
+            android:textSize="21sp"
             android:textStyle="bold" />
 
         <ImageButton
@@ -45,14 +46,20 @@
         android:textSize="13sp" />
 
     <!-- 영상 -->
-    <FrameLayout
+    <LinearLayout
         android:id="@+id/videoCard"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginStart="14dp"
         android:layout_marginTop="14dp"
         android:layout_marginEnd="14dp"
+        android:orientation="vertical"
         android:background="@drawable/bg_video_card">
+
+    <FrameLayout
+        android:id="@+id/videoBox"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
 
         <com.homecam.viewer.ZoomVideoFrame
             android:id="@+id/zoomFrame"
@@ -94,8 +101,9 @@
             android:textStyle="bold"
             android:visibility="gone" />
 
-        <!-- 위쪽: 화질 · 오디오 · 녹화 · 전체화면 -->
+        <!-- 위쪽: 화질 · 오디오 · 녹화 · 전체화면 (가로 전체화면일 때만; 세로에선 영상 아래 줄) -->
         <LinearLayout
+            android:id="@+id/overlayRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="top"
@@ -168,7 +176,62 @@
             android:layout_margin="24dp"
             android:alpha="0.75"
             android:visibility="gone" />
+
+        <!-- 가로 전체화면: 왼쪽에 기능 버튼 -->
+        <LinearLayout
+            android:id="@+id/landActions"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="start|center_vertical"
+            android:layout_marginStart="20dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <ImageButton android:id="@+id/landTalk" style="@style/LandAction" android:contentDescription="양방향 대화" android:src="@drawable/ic_mic" />
+            <ImageButton android:id="@+id/landShot" style="@style/LandAction" android:contentDescription="스냅샷" android:src="@drawable/ic_photo" />
+            <ImageButton android:id="@+id/landRec" style="@style/LandAction" android:contentDescription="수동 녹화" android:src="@drawable/ic_rec" />
+            <ImageButton android:id="@+id/landLight" style="@style/LandAction" android:contentDescription="LED" android:src="@drawable/ic_lightbulb" />
+            <ImageButton android:id="@+id/landPreset" style="@style/LandAction" android:contentDescription="프리셋 위치" android:src="@drawable/ic_place" />
+        </LinearLayout>
     </FrameLayout>
+
+    <!-- 세로: 영상 아래 줄 (화질 · 소리 · 전체화면) -->
+    <LinearLayout
+        android:id="@+id/videoBar"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:background="#141D29"
+        android:gravity="center_vertical|end"
+        android:orientation="horizontal"
+        android:paddingEnd="8dp">
+
+        <TextView
+            android:id="@+id/barStream"
+            android:layout_width="wrap_content"
+            android:layout_height="26dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/btn_outline"
+            android:gravity="center"
+            android:paddingStart="9dp"
+            android:paddingEnd="9dp"
+            android:text="FHD"
+            android:textColor="#E6ECF3"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/barSound"
+            style="@style/BarIcon"
+            android:contentDescription="소리"
+            android:src="@drawable/ic_volume_up" />
+
+        <ImageButton
+            android:id="@+id/barFull"
+            style="@style/BarIcon"
+            android:contentDescription="전체화면"
+            android:src="@drawable/ic_fullscreen" />
+    </LinearLayout>
+    </LinearLayout>
 
     <!-- 조종 + 기능 버튼 -->
     <LinearLayout
@@ -188,13 +251,18 @@
                 android:layout_height="wrap_content"
                 android:text="카메라 방향 제어"
                 android:textColor="#AAB6C5"
-                android:textSize="14sp" />
+                android:textSize="14sp"
+                android:visibility="gone" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <com.homecam.viewer.JoystickView
                 android:id="@+id/joystick"
                 android:layout_width="match_parent"
-                android:layout_height="170dp"
-                android:layout_marginTop="4dp" />
+                android:layout_height="230dp" />
 
             <View
                 android:layout_width="match_parent"
