@@ -78,6 +78,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int on_data(int *user, void *buf) { (void)user; (void)buf; return 0; }
 
 /* microphone level (to hear, from the camera itself, whether the speaker makes sound) */
+static FILE *volatile g_dump;                   /* test: raw A-law of the mic to /tmp/mic.raw */
 static volatile double g_mic_sum;
 static volatile long g_mic_n;
 static int16_t alaw_dec(uint8_t a)
@@ -96,6 +97,7 @@ static int on_mic(int *user, void *buf)
     double s = 0;
     for (int i = 0; i < size - 0x20; i++) { double v = alaw_dec(d[i]); s += v * v; }
     pthread_mutex_lock(&g_lock);
+    if (g_dump && size > 0x20) fwrite(d, 1, size - 0x20, g_dump);
     g_mic_sum += s; g_mic_n += size > 0x20 ? size - 0x20 : 0;
     pthread_mutex_unlock(&g_lock);
     p_shbf_free(buf);
@@ -292,12 +294,14 @@ int main(int argc, char **argv)
     send_msg("SOUND_UNBAN", 11);
 
     if (test) {
+        g_dump = fopen("/tmp/mic.raw", "w");
         sleep_us(300000); mic_level(); sleep_us(1000000);
         double quiet = mic_level();
         tone(chunk, pre, pcm);
         double during = mic_level();
         sleep_us(500000);
         LOG("mic level: quiet %.0f, during tone %.0f", quiet, during);
+        pthread_mutex_lock(&g_lock); if (g_dump) fclose(g_dump); g_dump = NULL; pthread_mutex_unlock(&g_lock);
         return 0;
     }
 
