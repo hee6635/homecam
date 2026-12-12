@@ -220,9 +220,8 @@ class MainActivity : Activity() {
         applySystemBars()
         active = true
         if (clock.visibility == View.VISIBLE) ui.post(clockTick)
-        startPlayback()
+        connect()
         ui.post(recPoll)
-        checkCamState()
     }
 
     override fun onStop() {
@@ -353,6 +352,7 @@ class MainActivity : Activity() {
     private fun updateStatusLine() {
         val recording = recStatus?.optBoolean("recording") == true
         val conn = when {
+            playing && Remote.via -> "실시간 스트리밍 · 밖에서 (Tailscale)"
             playing -> "실시간 스트리밍 · 연결 양호"
             reconnecting -> "다시 연결하는 중…"
             else -> "연결 중… ${prefs.host}"
@@ -371,6 +371,39 @@ class MainActivity : Activity() {
 
     // ───────────────────────── 영상 ─────────────────────────
 
+    /** 집 와이파이면 카메라로 바로, 아니면 앱 안 Tailscale 길로 (Remote.kt), 그다음 재생 */
+    private var routing = false
+
+    private fun connect() {
+        if (routing || player != null) return
+        routing = true
+        showStatus("연결 중… ${prefs.host}")
+        Thread {
+            val r = Remote.route(applicationContext, prefs)
+            ui.post {
+                routing = false
+                if (!active) return@post
+                when (r) {
+                    Remote.Route.DIRECT, Remote.Route.REMOTE -> {
+                        startPlayback()
+                        checkCamState()
+                    }
+                    Remote.Route.NEED_LOGIN -> retryLater(
+                        "카메라에 닿지 않아요 (집 와이파이가 아님?)\n밖에서 보려면: 설정 → 밖에서 보기 → Tailscale 로그인")
+                    Remote.Route.OFFLINE -> retryLater(
+                        if (prefs.remoteOn) "카메라에 연결할 수 없어요 (밖에서 보기: 집 쪽 Tailscale 길이 꺼져 있을 수 있어요)"
+                        else "카메라에 연결할 수 없어요. 다시 시도하는 중…")
+                }
+            }
+        }.start()
+    }
+
+    private fun retryLater(msg: String) {
+        showStatus(msg)
+        ui.removeCallbacks(reconnect)
+        ui.postDelayed(reconnect, 5_000)
+    }
+
     private fun startPlayback() {
         if (player != null) return
         val opts = arrayListOf(
@@ -379,7 +412,7 @@ class MainActivity : Activity() {
         )
         // 소리 켬: 지연이 짧은 OpenSL ES 출력 사용 / 소리 끔: 오디오를 아예 받지 않음
         opts += if (prefs.soundOn) "--aout=opensles" else "--no-audio"
-        if (!prefs.useUdp) opts += "--rtsp-tcp"   // TCP = 안정적, UDP = 지연 짧음
+        if (!prefs.useUdp || Remote.via) opts += "--rtsp-tcp"   // TCP = 안정적, UDP = 지연 짧음 (밖에서는 TCP 만)
         val vlc = LibVLC(this, opts)
         val mp = MediaPlayer(vlc)
         // 마지막 true = TextureView 사용 → 스크린샷 가능
@@ -416,7 +449,7 @@ class MainActivity : Activity() {
         libVlc = vlc
         player = mp
         playing = false
-        showStatus("연결 중… ${prefs.host}")
+        showStatus(if (Remote.via) "밖에서 연결 중… (Tailscale)" else "연결 중… ${prefs.host}")
         updateStatusLine()
         mp.play()
 
@@ -442,7 +475,7 @@ class MainActivity : Activity() {
 
     private fun restartPlayback() {
         stopPlayback()
-        if (active) startPlayback()
+        if (active) connect()
     }
 
     private val reconnect = Runnable { if (active) restartPlayback() }
@@ -844,6 +877,47 @@ class MainActivity : Activity() {
             text = "UDP로 받기 (지연↓, 와이파이 약하면 화면 깨짐)"
             isChecked = prefs.useUdp
             box.addView(this)
+        }
+
+        // 밖에서 보기: 앱 안 Tailscale (폰마다 처음 한 번 로그인)
+        box.addView(TextView(this).apply { text = "밖에서 보기 (Tailscale)"; setPadding(0, pad, 0, 0) })
+        val tsInfo = TextView(this).apply { setTextColor(0xFF8A97A8.toInt()); box.addView(this) }
+        val tsButton = android.widget.Button(this).apply { box.addView(this) }
+        fun showTs() {
+            val st = Remote.state()
+            tsInfo.text = when {
+                !Remote.available -> "이 폰에서는 쓸 수 없어요 (64비트 폰만)"
+                st == "Running" -> "켜짐 · 밖에서도 자동으로 연결돼요" + if (Remote.via) " (지금 Tailscale로 보는 중)" else ""
+                st == "Off" && prefs.remoteOn -> "로그인돼 있어요 · 밖에서 열면 자동으로 연결돼요"
+                st == "Off" -> "꺼짐 · 로그인하면 집 밖에서도 볼 수 있어요 (Tailscale 앱 필요 없음)"
+                st == "NeedsLogin" -> "로그인이 필요해요"
+                st == "Starting" -> "연결 중…"
+                else -> st
+            }
+            tsButton.isEnabled = Remote.available
+            tsButton.text = if (prefs.remoteOn && st != "NeedsLogin") "Tailscale 로그아웃" else "Tailscale 로그인"
+        }
+        showTs()
+        tsButton.setOnClickListener {
+            if (prefs.remoteOn && Remote.state() != "NeedsLogin") {
+                prefs.remoteOn = false
+                Thread { Remote.logout(); ui.post { showTs() } }.start()
+                return@setOnClickListener
+            }
+            tsInfo.text = "로그인 페이지를 여는 중…"
+            Thread {
+                val res = runCatching { Remote.loginUrl(applicationContext) }
+                ui.post {
+                    res.onSuccess { url ->
+                        prefs.remoteOn = true
+                        if (url.isNotEmpty()) {
+                            toast("Tailscale 계정으로 로그인하고 '연결'을 눌러주세요")
+                            startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                        showTs()
+                    }.onFailure { tsInfo.text = "로그인 페이지를 못 열었어요: ${it.message}" }
+                }
+            }.start()
         }
 
         // 녹화 방식: 카메라 rec.cgi 에서 읽어오고, 저장할 때 바뀌었으면 보냄

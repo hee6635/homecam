@@ -41,6 +41,25 @@ jobs:
           echo "SIGNING_ALIAS=$ALIAS" >> "$GITHUB_ENV"
           echo "SIGNING_PASSWORD=$KS_PW" >> "$GITHUB_ENV"
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Build tsbridge.aar (Tailscale inside the app)
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          cd tsbridge
+          go get tailscale.com@latest github.com/wlynxg/anet@latest
+          go mod tidy
+          go get golang.org/x/mobile/bind@latest
+          go install golang.org/x/mobile/cmd/gomobile@latest golang.org/x/mobile/cmd/gobind@latest
+          gomobile init
+          mkdir -p ../app/libs
+          gomobile bind -target=android/arm64 -androidapi 29 -ldflags="-s -w" -o ../app/libs/tsbridge.aar .
+          ls -la ../app/libs
+
       - name: Build APK
         run: gradle assembleRelease --no-daemon --stacktrace
 

@@ -319,7 +319,7 @@ class PlaybackActivity : Activity() {
                 MediaPlayer.Event.Paused -> ui.post { btnPause.text = "▶" }
             }
         }
-        val url = "http://${prefs.host}:${prefs.ptzPort}/rec/${r.day}/${r.file}"
+        val url = prefs.recFileUrl(r.day, r.file)
         val media = Media(vlc, Uri.parse(url))
         media.setHWDecoderEnabled(true, false)
         media.addOption(":network-caching=1500")

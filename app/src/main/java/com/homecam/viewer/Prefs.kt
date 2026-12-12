@@ -56,11 +56,23 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("soundOn", true)
         set(v) = sp.edit().putBoolean("soundOn", v).apply()
 
+    /** 밖에서 보기(Tailscale)를 켠 적 있음 = 로그인함 */
+    var remoteOn: Boolean
+        get() = sp.getBoolean("remoteOn", false)
+        set(v) = sp.edit().putBoolean("remoteOn", v).apply()
+
+    // 실제로 접속할 곳: 집에서는 카메라 그대로, 밖에서는 앱 안 Tailscale 중계 (Remote.kt)
+    val linkHost: String get() = if (Remote.via) "127.0.0.1" else host
+    val linkRtspPort: Int get() = if (Remote.via) Remote.rtspPort else rtspPort
+    val linkPtzPort: Int get() = if (Remote.via) Remote.httpPort else ptzPort
+
     fun rtspUrl(): String =
-        "rtsp://$host:$rtspPort/" + if (useMain) "mainstream" else "substream"
+        "rtsp://$linkHost:$linkRtspPort/" + if (useMain) "mainstream" else "substream"
 
     fun ptzUrl(dir: String, steps: Int): String =
-        "http://$host:$ptzPort/cgi-bin/ptz.cgi?dir=$dir&steps=$steps"
+        "http://$linkHost:$linkPtzPort/cgi-bin/ptz.cgi?dir=$dir&steps=$steps"
+
+    fun recFileUrl(day: String, file: String): String = "http://$linkHost:$linkPtzPort/rec/$day/$file"
 
     /** 홈어시스턴트 주소, 예: http://192.168.50.10:8123 */
     var haUrl: String
@@ -89,8 +101,8 @@ class Prefs(context: Context) {
     /** 녹화 설정/상태 (카메라 rec.cgi). query 예: "mode=sd", 빈 값이면 상태만 */
     /** 카메라 위치/기본 위치/절전/LED (cam.cgi). 항상 상태 JSON 을 돌려줌 */
     fun camUrl(query: String = ""): String =
-        "http://$host:$ptzPort/cgi-bin/cam.cgi" + if (query.isEmpty()) "" else "?$query"
+        "http://$linkHost:$linkPtzPort/cgi-bin/cam.cgi" + if (query.isEmpty()) "" else "?$query"
 
     fun recUrl(query: String = ""): String =
-        "http://$host:$ptzPort/cgi-bin/rec.cgi" + if (query.isEmpty()) "" else "?$query"
+        "http://$linkHost:$linkPtzPort/cgi-bin/rec.cgi" + if (query.isEmpty()) "" else "?$query"
 }

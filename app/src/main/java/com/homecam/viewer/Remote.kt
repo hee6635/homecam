@@ -1,0 +1,83 @@
+package com.homecam.viewer
+
+import android.content.Context
+import android.os.Build
+import java.net.InetSocketAddress
+import java.net.Socket
+
+/**
+ * 밖에서 보기: 앱 안에 든 작은 Tailscale (tsbridge, 폰 VPN 아님).
+ * 집 와이파이에서 카메라에 바로 닿으면 그대로 쓰고, 안 닿으면 Tailscale 로 집 네트워크
+ * (서브넷 라우터가 공유하는 192.168.50.0/24)를 거쳐 카메라에 붙음. 앱은 그때
+ * 127.0.0.1 의 중계 포트로 접속함 (Prefs.linkHost / linkRtspPort / linkPtzPort).
+ */
+object Remote {
+    /** 지금 Tailscale 길로 카메라에 붙는 중 */
+    @Volatile var via = false
+        private set
+    @Volatile var rtspPort = 0
+        private set
+    @Volatile var httpPort = 0
+        private set
+
+    enum class Route { DIRECT, REMOTE, NEED_LOGIN, OFFLINE }
+
+    /** tsbridge 를 쓸 수 있는 폰인지 (64비트 ARM 만 넣었음) */
+    val available: Boolean by lazy {
+        runCatching { tsbridge.Tsbridge.state(); true }.getOrElse { false }
+    }
+
+    private fun start(ctx: Context) {
+        val dir = java.io.File(ctx.filesDir, "tailscale").apply { mkdirs() }
+        val name = "homecam-" + Build.MODEL.lowercase().replace(Regex("[^a-z0-9-]"), "-")
+        tsbridge.Tsbridge.start(dir.absolutePath, name)
+    }
+
+    /** "Running" = 연결됨, "NeedsLogin" = 로그인 필요, "Off" = 아직 안 켬 … */
+    fun state(): String = if (!available) "Unavailable" else runCatching { tsbridge.Tsbridge.state() }.getOrElse { "Error: ${it.message}" }
+
+    private fun reachable(host: String, port: Int, ms: Int): Boolean = runCatching {
+        Socket().use { it.connect(InetSocketAddress(host, port), ms) }
+        true
+    }.getOrElse { false }
+
+    /** 어느 길로 갈지 정함 (네트워크를 씀: 백그라운드 스레드에서 부를 것) */
+    fun route(ctx: Context, prefs: Prefs): Route {
+        if (reachable(prefs.host, prefs.ptzPort, 800)) { via = false; return Route.DIRECT }
+        if (!available) { via = false; return Route.OFFLINE }
+        if (!prefs.remoteOn) { via = false; return Route.NEED_LOGIN }
+        return try {
+            start(ctx)
+            var st = state()
+            val until = System.currentTimeMillis() + 15_000
+            while (st != "Running" && System.currentTimeMillis() < until) {
+                if (st == "NeedsLogin" || st.startsWith("Error")) break
+                Thread.sleep(300)
+                st = state()
+            }
+            if (st != "Running") {
+                via = false
+                if (st == "NeedsLogin") Route.NEED_LOGIN else Route.OFFLINE
+            } else {
+                rtspPort = tsbridge.Tsbridge.forward("${prefs.host}:${prefs.rtspPort}").toInt()
+                httpPort = tsbridge.Tsbridge.forward("${prefs.host}:${prefs.ptzPort}").toInt()
+                via = true
+                Route.REMOTE
+            }
+        } catch (t: Throwable) {
+            via = false
+            Route.OFFLINE
+        }
+    }
+
+    /** Tailscale 로그인 페이지 주소 (이미 로그인돼 있으면 빈 문자열). 백그라운드에서 부를 것 */
+    fun loginUrl(ctx: Context): String {
+        start(ctx)
+        return tsbridge.Tsbridge.loginURL()
+    }
+
+    fun logout() {
+        runCatching { tsbridge.Tsbridge.logout() }
+        via = false
+    }
+}
