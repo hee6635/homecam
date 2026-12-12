@@ -668,7 +668,8 @@ class MainActivity : Activity() {
     private val ptzRepeat = object : Runnable {
         override fun run() {
             val d = ptzDir ?: return
-            sendPtz(d)
+            // 누르고 있는 동안은 넉넉히 보내서 카메라가 쉬지 않고 이어 움직이게 (손 떼면 stop 으로 끊음)
+            sendPtz(d, maxOf(prefs.steps, HELD_STEPS))
             ui.postDelayed(this, REPEAT_MS)
         }
     }
@@ -695,7 +696,7 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun sendPtz(dir: String) {
+    private fun sendPtz(dir: String, steps: Int = prefs.steps) {
         if (!ptzInFlight.compareAndSet(false, true)) return
         val realDir = when (dir) {
             "left" -> if (prefs.invertPan) "right" else "left"
@@ -704,7 +705,7 @@ class MainActivity : Activity() {
             "down" -> if (prefs.invertTilt) "up" else "down"
             else -> return
         }
-        val req = Request.Builder().url(prefs.ptzUrl(realDir, prefs.steps)).build()
+        val req = Request.Builder().url(prefs.ptzUrl(realDir, steps)).build()
         http.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 ptzInFlight.set(false)
@@ -986,5 +987,7 @@ class MainActivity : Activity() {
         private const val HOLD_DELAY_MS = 400L
         /** 꾹 누르고 있을 때 명령 간격 */
         private const val REPEAT_MS = 300L
+        /** 꾹 누르고 있을 때 한 번에 보내는 칸 수 */
+        private const val HELD_STEPS = 10
     }
 }
