@@ -46,6 +46,10 @@ object Talk {
 
     val active get() = running
 
+    /** 마지막 대화의 수치 (지연 문제 찾기용, 끝나면 카메라 기록으로 보냄) */
+    @Volatile var lastStats = ""
+        private set
+
     private var savedMode = AudioManager.MODE_NORMAL
     @Suppress("DEPRECATION") private var savedSpeaker = false
 
@@ -99,18 +103,35 @@ object Talk {
                     val a = ByteArray(FRAME)
                     val pcm = ShortArray(FRAME)
                     var written = 0L
+                    var dropped = 0L
+                    var maxBacklog = 0L
+                    var bytesIn = 0L
+                    val t0 = System.currentTimeMillis()
                     try {
                         while (running) {
+                            // 소리가 연결 안에 쌓였으면 (폰이 잠깐 멈췄다든지) 오래된 건 버려서 따라잡음
+                            val waiting = input.available()
+                            if (waiting > RATE * MAX_BACKLOG_MS / 1000) {
+                                val skip = (waiting - FRAME).toLong()
+                                dropped += input.skip(skip)
+                            }
                             val n = input.read(a)
                             if (n <= 0) break
+                            bytesIn += n
                             val backlog = written - (t.playbackHeadPosition.toLong() and 0xffffffffL)
-                            if (backlog > RATE * MAX_BACKLOG_MS / 1000) continue      // 밀렸으면 버려서 따라잡음
+                            if (backlog > maxBacklog) maxBacklog = backlog
+                            if (backlog > RATE * MAX_BACKLOG_MS / 1000) { dropped += n; continue }   // 밀렸으면 버려서 따라잡음
                             val g = if (System.currentTimeMillis() < duckUntil) DUCK_GAIN else 1f
                             for (i in 0 until n) pcm[i] = (ALAW[a[i].toInt() and 0xff] * g).toInt().toShort()
                             t.write(pcm, 0, n)
                             written += n
                         }
                     } catch (_: Throwable) { }
+                    val secs = (System.currentTimeMillis() - t0) / 1000.0
+                    lastStats = String.format(java.util.Locale.US,
+                        "talk %.1f s: camera audio in %.1f s, played %.1f s, dropped %.1f s, max phone backlog %d ms, head %d, written %d, track latency? state=%d",
+                        secs, bytesIn / 8000.0, written / 8000.0, dropped / 8000.0, maxBacklog * 1000 / RATE,
+                        t.playbackHeadPosition, written, t.playState)
                     running = false
                 }.apply { start() }
 

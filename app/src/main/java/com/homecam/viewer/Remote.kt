@@ -167,6 +167,9 @@ object Remote {
         postLog(prefs, "[$what] model=${Build.MODEL} sdk=${Build.VERSION.SDK_INT} state=${state()}\n" + logs())
     }
 
+    /** 짧은 기록 한 줄을 카메라로 (집 와이파이일 때) */
+    fun sendText(prefs: Prefs, text: String) { postLog(prefs, "[${Build.MODEL}] $text") }
+
     private fun postLog(prefs: Prefs, body: String): Boolean = runCatching {
         val c = java.net.URL("http://${prefs.host}:${prefs.ptzPort}/cgi-bin/applog.cgi").openConnection() as java.net.HttpURLConnection
         c.connectTimeout = 2000; c.readTimeout = 3000

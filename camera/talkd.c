@@ -161,6 +161,13 @@ static uint8_t alaw(int16_t pcm)
     return (uint8_t)((sign | (exp << 4) | mant) ^ 0xd5);
 }
 
+static long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
 static void sleep_us(long us) { struct timespec t = {us / 1000000, (us % 1000000) * 1000}; nanosleep(&t, NULL); }
 
 /* test tone: 2 s of 440 Hz, 8 kHz G.711 A-law (what the speaker plays: 1 byte per sample),
@@ -192,12 +199,13 @@ static void tone(int chunk, int pre, int pcm)
  *   chunk=N        bytes per message to fetch_av
  *   pre=N          messages collected before the first one is sent (cushion against gaps)
  *   gain=P         volume in percent (100 = as recorded)
- *   aec=on|off     fetch_av's echo canceller while talking (off needs libosdhook /tmp/noaec) */
-struct conf { int alaw, chunk, pre, gain, aec; };
+ *   aec=on|off     fetch_av's echo canceller while talking (off needs libosdhook /tmp/noaec)
+ *   max_ahead=MS   most audio queued at the speaker; more is dropped so delay cannot grow */
+struct conf { int alaw, chunk, pre, gain, aec, max_ahead; };
 
 static void read_conf(struct conf *c)
 {
-    c->alaw = 0; c->chunk = 2048; c->pre = 2; c->gain = 100; c->aec = 1;
+    c->alaw = 0; c->chunk = 2048; c->pre = 2; c->gain = 100; c->aec = 1; c->max_ahead = 500;
     FILE *f = fopen("/mnt/data/etc/talk.conf", "r");
     if (!f) return;
     char line[128];
@@ -210,6 +218,7 @@ static void read_conf(struct conf *c)
         else if (!strcmp(line, "pre")) c->pre = atoi(v);
         else if (!strcmp(line, "gain")) c->gain = atoi(v);
         else if (!strcmp(line, "aec")) c->aec = strncmp(v, "off", 3) != 0;
+        else if (!strcmp(line, "max_ahead")) c->max_ahead = atoi(v);
     }
     fclose(f);
     if (c->chunk < 64) c->chunk = 64;
@@ -245,7 +254,8 @@ static void talk(int c)
 
     static uint8_t out[16000 * (20 + 1)];          /* room for the cushion + one message */
     int olen = 0, started = 0;
-    unsigned long in_bytes = 0, msgs = 0;
+    unsigned long in_bytes = 0, msgs = 0, dropped = 0, skipped_quiet = 0;
+    long q_end = 0, max_q = 0;
     long peak = 0;
     int16_t in[512];
     int carry = 0;                                  /* odd byte left from the last read */
@@ -268,18 +278,33 @@ static void talk(int c)
         if (!started && olen >= cf.chunk * (cf.pre + 1)) started = 1;
         int sent = 0;
         while (started && olen - sent >= cf.chunk) {
-            send_msg(out + sent, cf.chunk);
+            /* the speaker plays 8000 samples a second: keep track of where its queue ends and
+             * never let it run more than max_ahead ms ahead (a slow speaker must not add delay
+             * that keeps growing). Pure silence is not sent at all, so the queue drains. */
+            long now = now_ms();
+            if (q_end < now) q_end = now;
+            int silent = 1;
+            for (int i = 0; i < cf.chunk && silent; i++)
+                if (cf.alaw ? (out[sent + i] != 0xd5 && out[sent + i] != 0x55) : out[sent + i] != 0) silent = 0;
+            int samples = cf.alaw ? cf.chunk : cf.chunk / 2;
+            if (silent) skipped_quiet++;
+            else if (q_end - now > cf.max_ahead) dropped++;
+            else {
+                send_msg(out + sent, cf.chunk);
+                q_end += samples / 8;
+                msgs++;
+                if (q_end - now > max_q) max_q = q_end - now;
+            }
             sent += cf.chunk;
-            msgs++;
-        }
-        if (sent) { memmove(out, out + sent, olen - sent); olen -= sent; }
+        }        if (sent) { memmove(out, out + sent, olen - sent); olen -= sent; }
         if (olen > (int)sizeof out - 2048) olen = 0;   /* never: bounded by chunk * (pre + 1) */
     }
     pthread_mutex_lock(&g_lock); g_client = -1; pthread_mutex_unlock(&g_lock);
     if (olen > 0 && started) { send_msg(out, olen); msgs++; }
     unlink("/tmp/talking");
     sleep_us(300000);
-    tlog("talker gone: %.1f s of voice, %lu messages, peak %ld, camera mic %.0f before, %.0f while talking", in_bytes / 16000.0, msgs, peak, quiet, mic_level());
+    tlog("talker gone: %.1f s of voice, %lu messages, %lu quiet skipped, %lu dropped (ahead), max queue %ld ms, peak %ld, camera mic %.0f before, %.0f while talking",
+         in_bytes / 16000.0, msgs, skipped_quiet, dropped, max_q, peak, quiet, mic_level());
 }
 
 int main(int argc, char **argv)
@@ -322,6 +347,8 @@ int main(int argc, char **argv)
         int c = accept(ls, NULL, NULL);
         if (c < 0) continue;
         setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        int sb = 4096;                               /* mic back to the phone: drop, never pile up */
+        setsockopt(c, SOL_SOCKET, SO_SNDBUF, &sb, sizeof sb);
         struct timeval tv = {3, 0};                  /* a talker silent for 3 s is gone */
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         talk(c);

@@ -536,6 +536,8 @@ class MainActivity : Activity() {
                     showTalk(false)
                     player?.volume = 100
                     if (err != null) toast("대화 안 됨: $err")
+                    val st = Talk.lastStats
+                    Thread { Remote.sendText(prefs, "$st${if (err != null) " err=$err" else ""}") }.start()
                 }
             }
             ui.post(talkTick)
