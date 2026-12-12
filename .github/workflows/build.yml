@@ -51,13 +51,13 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           export PATH="$PATH:$(go env GOPATH)/bin"
           cd tsbridge
-          go get tailscale.com@latest github.com/wlynxg/anet@latest
+          go get tailscale.com@latest
           go mod tidy
           go get golang.org/x/mobile/bind@latest
           go install golang.org/x/mobile/cmd/gomobile@latest golang.org/x/mobile/cmd/gobind@latest
           gomobile init
           mkdir -p ../app/libs
-          gomobile bind -target=android/arm64 -androidapi 29 -ldflags="-s -w -checklinkname=0" -o ../app/libs/tsbridge.aar .
+          gomobile bind -target=android/arm64 -androidapi 29 -ldflags="-s -w" -o ../app/libs/tsbridge.aar .
           ls -la ../app/libs
 
       - name: Build APK

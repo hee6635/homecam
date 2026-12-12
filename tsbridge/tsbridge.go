@@ -16,11 +16,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/wlynxg/anet"
 	"tailscale.com/ipn"
 	"tailscale.com/net/netmon"
 	"tailscale.com/tsnet"
@@ -58,24 +58,75 @@ func Logs() string {
 	return strings.Join(logBuf, "\n")
 }
 
-func init() {
-	// Android 11+ forbids the netlink calls Go's net.Interfaces uses; anet lists the interfaces
-	// another way.
-	netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) {
-		ifs, err := anet.Interfaces()
-		if err != nil {
-			return nil, err
-		}
-		out := make([]netmon.Interface, 0, len(ifs))
-		for i := range ifs {
-			ifc := ifs[i]
-			addrs, _ := anet.InterfaceAddrsByInterface(&ifc)
-			out = append(out, netmon.Interface{Interface: &ifc, AltAddrs: addrs})
-		}
-		return out, nil
-	})
+// InterfaceSource is implemented by the app (Kotlin): Android 11+ forbids the netlink calls Go
+// uses to list network interfaces, but Java's NetworkInterface still works. One line per
+// interface: "name|index|mtu|up(0/1)|loopback(0/1)|addr/prefix,addr/prefix".
+type InterfaceSource interface {
+	Interfaces() string
 }
 
+var (
+	ifMu  sync.Mutex
+	ifSrc InterfaceSource
+)
+
+// SetInterfaceSource must be called before Start.
+func SetInterfaceSource(s InterfaceSource) {
+	ifMu.Lock()
+	ifSrc = s
+	ifMu.Unlock()
+}
+
+func androidInterfaces() ([]netmon.Interface, error) {
+	ifMu.Lock()
+	s := ifSrc
+	ifMu.Unlock()
+	if s == nil {
+		return nil, errors.New("no interface source")
+	}
+	var out []netmon.Interface
+	for _, line := range strings.Split(s.Interfaces(), "\n") {
+		f := strings.Split(line, "|")
+		if len(f) < 6 {
+			continue
+		}
+		var idx, mtu int
+		fmt.Sscan(f[1], &idx)
+		fmt.Sscan(f[2], &mtu)
+		ifc := &net.Interface{Index: idx, MTU: mtu, Name: f[0]}
+		if f[3] == "1" {
+			ifc.Flags |= net.FlagUp | net.FlagRunning
+		}
+		if f[4] == "1" {
+			ifc.Flags |= net.FlagLoopback
+		} else {
+			ifc.Flags |= net.FlagBroadcast | net.FlagMulticast
+		}
+		var addrs []net.Addr
+		for _, a := range strings.Split(f[5], ",") {
+			if ip, nw, err := net.ParseCIDR(a); err == nil {
+				addrs = append(addrs, &net.IPNet{IP: ip, Mask: nw.Mask})
+			}
+		}
+		out = append(out, netmon.Interface{Interface: ifc, AltAddrs: addrs})
+	}
+	return out, nil
+}
+
+func init() {
+	netmon.RegisterInterfaceGetter(androidInterfaces)
+}
+
+// SetCrashFile: if the Go side ever crashes, the reason is written to this file (the app sends
+// it to the camera on the next start).
+func SetCrashFile(path string) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	debug.SetCrashOutput(f, debug.CrashOptions{})
+	f.Close()
+}
 // Start starts the node (once). dir: a private folder that keeps the login. hostname: the
 // name shown in the Tailscale admin page.
 func Start(dir, hostname string) error {

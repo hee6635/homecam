@@ -24,18 +24,49 @@ object Remote {
 
     /** tsbridge 를 쓸 수 있는 폰인지 (64비트 ARM 만 넣었음) */
     val available: Boolean by lazy {
-        runCatching { tsbridge.Tsbridge.state(); true }.getOrElse { false }
+        runCatching {
+            // 안드로이드 11+ 은 Go 가 네트워크 목록을 직접 못 읽음 → 자바 쪽에서 알려줌
+            tsbridge.Tsbridge.setInterfaceSource(object : tsbridge.InterfaceSource {
+                override fun interfaces(): String = listInterfaces()
+            })
+            tsbridge.Tsbridge.state(); true
+        }.getOrElse { false }
+    }
+
+    private fun listInterfaces(): String = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().joinToString("\n") { ni ->
+            val addrs = ni.interfaceAddresses.mapNotNull { ia ->
+                val a = ia.address ?: return@mapNotNull null
+                (a.hostAddress ?: return@mapNotNull null).substringBefore('%') + "/" + ia.networkPrefixLength
+            }.joinToString(",")
+            "${ni.name}|${ni.index}|${runCatching { ni.mtu }.getOrElse { 1500 }}|${if (ni.isUp) 1 else 0}|${if (ni.isLoopback) 1 else 0}|$addrs"
+        }
+    }.getOrElse { "" }
+
+    /** Go 쪽이 죽으면 이유가 여기 남음 (다음에 앱을 열 때 카메라로 보냄) */
+    fun crashFile(ctx: Context) = java.io.File(ctx.filesDir, "ts-crash.txt")
+
+    /** 지난번에 죽은 기록이 있으면 카메라로 보내고 지움 */
+    fun reportCrash(ctx: Context, prefs: Prefs) {
+        listOf(crashFile(ctx), java.io.File(ctx.filesDir, "app-crash.txt")).forEach { f ->
+            if (f.length() > 0) {
+                val text = runCatching { f.readText().takeLast(60_000) }.getOrElse { "" }
+                if (postLog(prefs, "[crash ${f.name}] model=${Build.MODEL} sdk=${Build.VERSION.SDK_INT}\n$text")) f.delete()
+            }
+        }
     }
 
     private fun dir(ctx: Context) = java.io.File(ctx.filesDir, "tailscale").apply { mkdirs() }.absolutePath
     private val name get() = "homecam-" + Build.MODEL.lowercase().replace(Regex("[^a-z0-9-]"), "-")
 
     private fun start(ctx: Context) {
+        tsbridge.Tsbridge.setCrashFile(crashFile(ctx).path)
         tsbridge.Tsbridge.start(dir(ctx), name)
     }
 
     /** Tailscale 관리 페이지에서 만든 인증 키로 로그인 (브라우저 없이). 백그라운드에서 부를 것, 실패하면 예외 */
     fun loginWithKey(ctx: Context, key: String) {
+        tsbridge.Tsbridge.setCrashFile(crashFile(ctx).path)
         tsbridge.Tsbridge.loginWithKey(dir(ctx), name, key.trim())
     }
 
@@ -87,16 +118,18 @@ object Remote {
 
     /** 기록을 카메라에 보냄 (집 와이파이일 때, /tmp/applog.txt) — 문제를 찾을 수 있게 */
     fun sendLogs(prefs: Prefs, what: String) {
-        runCatching {
-            val body = "[$what] model=${Build.MODEL} sdk=${Build.VERSION.SDK_INT} state=${state()}\n" + logs()
-            val c = java.net.URL("http://${prefs.host}:${prefs.ptzPort}/cgi-bin/applog.cgi").openConnection() as java.net.HttpURLConnection
-            c.connectTimeout = 2000; c.readTimeout = 3000
-            c.requestMethod = "POST"; c.doOutput = true
-            c.outputStream.use { it.write(body.toByteArray()) }
-            c.inputStream.use { it.readBytes() }
-            c.disconnect()
-        }
+        postLog(prefs, "[$what] model=${Build.MODEL} sdk=${Build.VERSION.SDK_INT} state=${state()}\n" + logs())
     }
+
+    private fun postLog(prefs: Prefs, body: String): Boolean = runCatching {
+        val c = java.net.URL("http://${prefs.host}:${prefs.ptzPort}/cgi-bin/applog.cgi").openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 2000; c.readTimeout = 3000
+        c.requestMethod = "POST"; c.doOutput = true
+        c.outputStream.use { it.write(body.toByteArray()) }
+        c.inputStream.use { it.readBytes() }
+        c.disconnect()
+        true
+    }.getOrElse { false }
 
     fun logout() {
         runCatching { tsbridge.Tsbridge.logout() }

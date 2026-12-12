@@ -87,6 +87,14 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 앱이 죽으면 이유를 남겨두고, 다음에 열 때 카메라로 보냄 (밖에서 보기 문제 찾기용)
+        val crashOut = java.io.File(filesDir, "app-crash.txt")
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching { crashOut.appendText("${java.util.Date()} ${t.name}\n${android.util.Log.getStackTraceString(e)}\n") }
+            prev?.uncaughtException(t, e)
+        }
+        Thread { Remote.reportCrash(applicationContext, prefs) }.start()
         setContentView(R.layout.activity_main)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
