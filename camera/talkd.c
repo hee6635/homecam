@@ -101,21 +101,32 @@ static int send_msg(const void *p, int n)
     return r;
 }
 
+static uint8_t alaw(int16_t pcm)
+{
+    int sign = (pcm >> 8) & 0x80, v = pcm;
+    if (sign) v = -v - 1;
+    if (v > 32635) v = 32635;
+    int exp = 7;
+    for (int m = 0x4000; exp > 0 && !(v & m); exp--, m >>= 1) {}
+    int mant = exp ? (v >> (exp + 3)) & 0x0f : (v >> 4) & 0x0f;
+    return (uint8_t)((sign | (exp << 4) | mant) ^ 0xd5);
+}
+
 static void sleep_us(long us) { struct timespec t = {us / 1000000, (us % 1000000) * 1000}; nanosleep(&t, NULL); }
 
-/* test tone: 2 s of 440 Hz as PCM16 generated for `rate` Hz, `chunk` bytes per message, the first
- * `pre` messages sent at once (prebuffer), the rest paced in real time */
-static void tone(int rate, int chunk, int pre)
+/* test tone: 2 s of 440 Hz, 8 kHz G.711 A-law (what the speaker plays: 1 byte per sample),
+ * `chunk` bytes per message, the first `pre` messages at once, the rest in real time */
+static void tone(int chunk, int pre)
 {
-    static int16_t pcm[8192];
-    if (chunk > (int)sizeof pcm) chunk = sizeof pcm;
-    int samples = chunk / 2, k = 0;
-    long period = 1000000L * samples / rate;
+    static uint8_t buf[8192];
+    if (chunk > (int)sizeof buf) chunk = sizeof buf;
+    int k = 0;
+    long period = 125L * chunk;                       /* µs: 8000 bytes per second */
     int frames = (int)(2000000L / period);
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
     for (int f = 0; f < frames; f++) {
-        for (int i = 0; i < samples; i++, k++) pcm[i] = (int16_t)(9000 * sin(2 * M_PI * 440 * k / (double)rate));
-        send_msg(pcm, chunk);
+        for (int i = 0; i < chunk; i++, k++) buf[i] = alaw((int16_t)(9000 * sin(2 * M_PI * 440 * k / 8000.0)));
+        send_msg(buf, chunk);
         if (f >= pre) {
             long due = (long)(f + 1 - pre) * period;
             struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
@@ -123,7 +134,7 @@ static void tone(int rate, int chunk, int pre)
             if (due > el) sleep_us(due - el);
         }
     }
-    LOG("tone: rate %d chunk %d pre %d, %d messages", rate, chunk, pre, frames);
+    LOG("tone: chunk %d pre %d, %d messages", chunk, pre, frames);
 }
 static int read_full(int fd, uint8_t *p, int n)
 {
@@ -154,7 +165,7 @@ int main(int argc, char **argv)
     sleep_us(200000);
     send_msg("SOUND_UNBAN", 11);
 
-    if (test) { tone(rate, chunk, pre); sleep_us(500000); return 0; }
+    if (test) { (void)rate; tone(chunk, pre); sleep_us(500000); return 0; }
 
     int ls = socket(AF_INET, SOCK_STREAM, 0), one = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
