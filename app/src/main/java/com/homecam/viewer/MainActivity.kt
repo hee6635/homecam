@@ -281,8 +281,8 @@ class MainActivity : Activity() {
         findViewById<View>(R.id.miniJoystick).visibility = if (land) View.VISIBLE else View.GONE
         val card = findViewById<View>(R.id.videoCard)
         val lp = card.layoutParams as LinearLayout.LayoutParams
-        val m = if (land) 0 else (14 * dp).toInt()
-        lp.setMargins(m, m, m, 0)
+        val m = if (land) 0 else (6 * dp).toInt()        // 세로: 양옆 여백을 줄여 영상을 크게
+        lp.setMargins(m, if (land) 0 else (8 * dp).toInt(), m, 0)
         lp.height = if (land) 0 else ViewGroup.LayoutParams.WRAP_CONTENT
         lp.weight = if (land) 1f else 0f
         card.layoutParams = lp
@@ -319,6 +319,10 @@ class MainActivity : Activity() {
         var need = c.paddingTop + c.paddingBottom + full(R.id.joystick) + full(R.id.actRow1) + full(R.id.actRow2) + joyLabelH
         var showLabel = true
         if (need > avail) { showLabel = false; need -= joyLabelH }
+        // 남는 자리는 영상을 키우는 데 씀 (모자라면 키운 만큼 먼저 돌려받음)
+        val zf = zoomFrame
+        val ex = (zf.extraHeight + avail - need).coerceIn(0, zf.maxExtra(zf.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels))
+        if (kotlin.math.abs(ex - zf.extraHeight) > (2 * dp)) { zf.extraHeight = ex; return }
         val margin = -(need - avail).coerceAtLeast(0)
         val labelVis = if (showLabel) View.VISIBLE else View.GONE
         if (label.visibility != labelVis) label.visibility = labelVis

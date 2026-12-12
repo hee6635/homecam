@@ -59,14 +59,20 @@ class ZoomVideoFrame @JvmOverloads constructor(
     private fun zoomTo(s: Float, fx: Float, fy: Float) {
         val ns = s.coerceIn(1f, 4f)
         // 손가락 위치(초점)가 화면에서 그대로 있도록 이동량 조정
-        tx = fx - (fx - tx) * ns / scale
+        val bx = baseX()
+        tx = fx - bx - (fx - bx - tx) * ns / scale
         ty = fy - (fy - ty) * ns / scale
         scale = ns
         apply()
     }
 
+    /** 영상이 틀보다 넓을 때(꽉 채우기) 가운데 맞추느라 왼쪽으로 밀린 만큼 (0 이하) */
+    private fun baseX(): Float = ((width - (getChildAt(0)?.width ?: width)) / 2).toFloat()
+
     private fun apply() {
-        tx = tx.coerceIn(width - width * scale, 0f)
+        val cw = (getChildAt(0)?.width ?: width).toFloat()
+        val bx = baseX()
+        tx = tx.coerceIn(width - cw * scale - bx, -bx)
         ty = ty.coerceIn(height - height * scale, 0f)
         if (scale <= 1.001f) { scale = 1f; tx = 0f; ty = 0f }
         getChildAt(0)?.let {
@@ -131,15 +137,36 @@ class ZoomVideoFrame @JvmOverloads constructor(
     var keepAspect = true
         set(v) { field = v; requestLayout() }
 
+    /** 세로 화면에서 남는 자리만큼 영상 틀을 더 높게 (영상은 꽉 채우고 양옆이 조금 잘림, 최대 4:3) */
+    var extraHeight = 0
+        set(v) { if (field != v) { field = v; requestLayout() } }
+
+    /** 지금 더 높일 수 있는 최대치 */
+    fun maxExtra(w: Int) = w * 3 / 4 - w * 9 / 16
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (keepAspect) {
             val w = MeasureSpec.getSize(widthMeasureSpec)
-            // 16:9, 단 화면 높이의 절반을 넘지 않게 (아래 버튼 자리 확보)
-            val h = minOf(w * 9 / 16, resources.displayMetrics.heightPixels / 2)
-            super.onMeasure(
-                MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY),
-            )
+            // 16:9 (+ 남는 자리), 단 화면 높이의 절반을 넘지 않게 (아래 버튼 자리 확보)
+            val h = minOf(w * 9 / 16 + extraHeight.coerceIn(0, maxExtra(w)), resources.displayMetrics.heightPixels / 2)
+            setMeasuredDimension(w, h)
+            // 영상은 16:9 그대로 높이에 맞춰 키움 → 틀보다 넓으면 가운데만 보임
+            val cw = maxOf(w, h * 16 / 9)
+            for (i in 0 until childCount) {
+                val c = getChildAt(i)
+                c.measure(
+                    MeasureSpec.makeMeasureSpec(if (i == 0) cw else w, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY),
+                )
+            }
         } else super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            val left = (width - c.measuredWidth) / 2
+            c.layout(left, 0, left + c.measuredWidth, c.measuredHeight)
+        }
     }
 }

@@ -91,6 +91,30 @@ static int16_t alaw_dec(uint8_t a)
     if (seg == 0) t += 8; else if (seg == 1) t += 0x108; else { t += 0x108; t <<= seg - 1; }
     return (int16_t)((a & 0x80) ? t : -t);
 }
+static uint8_t alaw(int16_t pcm)
+{
+    int sign = (pcm >> 8) & 0x80, v = pcm;
+    if (sign) v = -v - 1;
+    if (v > 32635) v = 32635;
+    int exp = 7;
+    for (int m = 0x4000; exp > 0 && !(v & m); exp--, m >>= 1) {}
+    int mant = exp ? (v >> (exp + 3)) & 0x0f : (v >> 4) & 0x0f;
+    return (uint8_t)((sign | (exp << 4) | mant) ^ 0xd5);
+}
+
+static long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
+/* echo: while the speaker plays the talker's voice (and echo_tail ms after), the mic that goes
+ * back to the talker is turned down to echo_gain %, so they don't hear themselves. The camera
+ * knows exactly when its speaker plays, so this does not depend on the network delay. */
+static volatile long g_spk_end;                 /* ms (now_ms) when the speaker queue runs out */
+static volatile int g_echo_gain = 100, g_echo_tail = 400;
+static float g_cur_gain = 1;
 static int on_mic(int *user, void *buf)
 {
     (void)user;
@@ -101,8 +125,18 @@ static int on_mic(int *user, void *buf)
     for (int i = 0; i < size - 0x20; i++) { double v = alaw_dec(d[i]); s += v * v; }
     pthread_mutex_lock(&g_lock);
     if (g_dump && size > 0x20) fwrite(d, 1, size - 0x20, g_dump);
-    if (g_client >= 0 && size > 0x20)               /* never wait: a slow phone just misses audio */
-        send(g_client, d, size - 0x20, MSG_DONTWAIT | MSG_NOSIGNAL);
+    if (g_client >= 0 && size > 0x20) {
+        static uint8_t o[4096];
+        int n = size - 0x20 > (int)sizeof o ? (int)sizeof o : size - 0x20;
+        float want = now_ms() < g_spk_end + g_echo_tail ? g_echo_gain / 100.0f : 1.0f;
+        if (want == 1.0f && g_cur_gain >= 0.999f) memcpy(o, d, n);
+        else for (int i = 0; i < n; i++) {
+            /* fast down (2 ms), slow up (60 ms): no clicks, no first syllable of echo */
+            g_cur_gain += (want - g_cur_gain) * (want < g_cur_gain ? 0.06f : 0.002f);
+            o[i] = alaw((int16_t)(alaw_dec(d[i]) * g_cur_gain));
+        }
+        send(g_client, o, n, MSG_DONTWAIT | MSG_NOSIGNAL);   /* never wait: a slow phone just misses audio */
+    }
     g_mic_sum += s; g_mic_n += size > 0x20 ? size - 0x20 : 0;
     pthread_mutex_unlock(&g_lock);
     p_shbf_free(buf);
@@ -150,24 +184,6 @@ static int send_msg(const void *p, int n)
     return r;
 }
 
-static uint8_t alaw(int16_t pcm)
-{
-    int sign = (pcm >> 8) & 0x80, v = pcm;
-    if (sign) v = -v - 1;
-    if (v > 32635) v = 32635;
-    int exp = 7;
-    for (int m = 0x4000; exp > 0 && !(v & m); exp--, m >>= 1) {}
-    int mant = exp ? (v >> (exp + 3)) & 0x0f : (v >> 4) & 0x0f;
-    return (uint8_t)((sign | (exp << 4) | mant) ^ 0xd5);
-}
-
-static long now_ms(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
-}
-
 static void sleep_us(long us) { struct timespec t = {us / 1000000, (us % 1000000) * 1000}; nanosleep(&t, NULL); }
 
 /* test tone: 2 s of 440 Hz, 8 kHz G.711 A-law (what the speaker plays: 1 byte per sample),
@@ -200,12 +216,14 @@ static void tone(int chunk, int pre, int pcm)
  *   pre=N          messages collected before the first one is sent (cushion against gaps)
  *   gain=P         volume in percent (100 = as recorded)
  *   aec=on|off     fetch_av's echo canceller while talking (off needs libosdhook /tmp/noaec)
- *   max_ahead=MS   most audio queued at the speaker; more is dropped so delay cannot grow */
-struct conf { int alaw, chunk, pre, gain, aec, max_ahead; };
+ *   max_ahead=MS   most audio queued at the speaker; more is dropped so delay cannot grow
+ *   echo_gain=P    mic sent back while the speaker plays the talker (percent; 100 = off)
+ *   echo_tail=MS   ... and this long after (room echo, speaker latency) */
+struct conf { int alaw, chunk, pre, gain, aec, max_ahead, echo_gain, echo_tail; };
 
 static void read_conf(struct conf *c)
 {
-    c->alaw = 0; c->chunk = 2048; c->pre = 2; c->gain = 100; c->aec = 1; c->max_ahead = 500;
+    c->alaw = 0; c->chunk = 2048; c->pre = 2; c->gain = 100; c->aec = 1; c->max_ahead = 500; c->echo_gain = 5; c->echo_tail = 400;
     FILE *f = fopen("/mnt/data/etc/talk.conf", "r");
     if (!f) return;
     char line[128];
@@ -219,6 +237,8 @@ static void read_conf(struct conf *c)
         else if (!strcmp(line, "gain")) c->gain = atoi(v);
         else if (!strcmp(line, "aec")) c->aec = strncmp(v, "off", 3) != 0;
         else if (!strcmp(line, "max_ahead")) c->max_ahead = atoi(v);
+        else if (!strcmp(line, "echo_gain")) c->echo_gain = atoi(v);
+        else if (!strcmp(line, "echo_tail")) c->echo_tail = atoi(v);
     }
     fclose(f);
     if (c->chunk < 64) c->chunk = 64;
@@ -246,8 +266,9 @@ static void talk(int c)
     struct conf cf;
     read_conf(&cf);
     if (cf.aec) unlink("/tmp/noaec"); else { FILE *f = fopen("/tmp/noaec", "w"); if (f) fclose(f); }
-    tlog("talker connected: fmt=%s chunk=%d pre=%d gain=%d aec=%s", cf.alaw ? "alaw" : "pcm", cf.chunk, cf.pre, cf.gain, cf.aec ? "on" : "off");
+    tlog("talker connected: fmt=%s chunk=%d pre=%d gain=%d aec=%s echo_gain=%d echo_tail=%d", cf.alaw ? "alaw" : "pcm", cf.chunk, cf.pre, cf.gain, cf.aec ? "on" : "off", cf.echo_gain, cf.echo_tail);
     double quiet = mic_level();                     /* camera mic before the voice */
+    g_echo_gain = cf.echo_gain; g_echo_tail = cf.echo_tail; g_spk_end = 0;
     pthread_mutex_lock(&g_lock); g_client = c; pthread_mutex_unlock(&g_lock);
     FILE *f = fopen("/tmp/talking", "w"); if (f) fclose(f);
     send_msg("SOUND_UNBAN", 11);
@@ -310,11 +331,13 @@ static void talk(int c)
             else {
                 send_msg(out + sent, cf.chunk);
                 q_end += samples / 8;
+                g_spk_end = q_end;
                 msgs++;
                 if (q_end - now > max_q) max_q = q_end - now;
             }
             sent += cf.chunk;
-        }        if (sent) { memmove(out, out + sent, olen - sent); olen -= sent; }
+        }
+        if (sent) { memmove(out, out + sent, olen - sent); olen -= sent; }
         if (olen > (int)sizeof out - 2048) olen = 0;   /* never: bounded by chunk * (pre + 1) */
     }
     pthread_mutex_lock(&g_lock); g_client = -1; pthread_mutex_unlock(&g_lock);
