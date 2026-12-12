@@ -110,10 +110,11 @@ class MainActivity : Activity() {
         zoomFrame = findViewById(R.id.zoomFrame)
         zoomChip = findViewById(R.id.zoomChip)
         clock = findViewById(R.id.clock)
-        findViewById<TextView>(R.id.title).text = "🏠 ${prefs.camName}"
+        setTitles()
 
         // 아이콘 크기 맞추기 (벡터 기본 24dp)
-        listOf(btnSound, btnRec).forEach { sizeIcons(it, 15) }
+        sizeIcons(btnRec, 15)
+        sizeIcons(findViewById(R.id.title), 21)
         listOf(R.id.actTalk, R.id.actShot, R.id.actRec, R.id.actSiren, R.id.actLight, R.id.actPreset)
             .forEach { sizeIcons(findViewById(it), 20) }
         listOf(R.id.navLive, R.id.navPlayback, R.id.navSettings).forEach { sizeIcons(findViewById(it), 24) }
@@ -160,6 +161,14 @@ class MainActivity : Activity() {
         findViewById<View>(R.id.barStream).setOnClickListener { btnStream.performClick() }
         findViewById<View>(R.id.barSound).setOnClickListener { btnSound.performClick() }
         findViewById<View>(R.id.barFull).setOnClickListener { toggleFullscreen() }
+        findViewById<View>(R.id.landBack).setOnClickListener { toggleFullscreen() }
+        // 가로 전체화면 왼쪽 판: 접었다 폈다
+        findViewById<ImageButton>(R.id.landFold).setOnClickListener { b ->
+            val items = findViewById<View>(R.id.landItems)
+            val open = items.visibility != View.VISIBLE
+            items.visibility = if (open) View.VISIBLE else View.GONE
+            b.rotation = if (open) 0f else 180f
+        }
         // 가로 전체화면: 왼쪽 기능 버튼 = 아래 기능 버튼과 같은 일
         mapOf(R.id.landTalk to R.id.actTalk, R.id.landShot to R.id.actShot, R.id.landRec to R.id.actRec,
             R.id.landLight to R.id.actLight, R.id.landPreset to R.id.actPreset).forEach { (land, act) ->
@@ -291,6 +300,7 @@ class MainActivity : Activity() {
         findViewById<View>(R.id.landActions).visibility = if (land) View.VISIBLE else View.GONE
         findViewById<View>(R.id.overlayRow).visibility = if (land) View.VISIBLE else View.GONE
         findViewById<View>(R.id.videoBar).visibility = if (land) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.headerLine).visibility = gone
         findViewById<View>(R.id.videoBox).let { b ->
             val blp = b.layoutParams as LinearLayout.LayoutParams
             blp.height = if (land) 0 else ViewGroup.LayoutParams.WRAP_CONTENT
@@ -323,6 +333,11 @@ class MainActivity : Activity() {
         val lp = c.layoutParams as LinearLayout.LayoutParams
         if (lp.topMargin != 0) { lp.topMargin = 0; c.layoutParams = lp }
     }
+    private fun setTitles() {
+        findViewById<TextView>(R.id.title).text = prefs.camName
+        findViewById<TextView>(R.id.landTitle).text = prefs.camName
+    }
+
     private fun applySystemBars() {
         if (isLandscape()) hideSystemBars() else showSystemBars()
     }
@@ -801,7 +816,8 @@ class MainActivity : Activity() {
         btnSound.setCompoundDrawablesRelative(
             getDrawable(if (prefs.soundOn) R.drawable.ic_volume_up else R.drawable.ic_volume_off), null, null, null)
         sizeIcons(btnSound, 15)
-        btnSound.text = if (prefs.soundOn) "오디오" else "음소거"
+        btnSound.text = ""
+        sizeIcons(btnSound, 22)
         findViewById<ImageButton>(R.id.barSound).setImageResource(if (prefs.soundOn) R.drawable.ic_volume_up else R.drawable.ic_volume_off)
     }
 
@@ -1058,7 +1074,7 @@ class MainActivity : Activity() {
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("저장") { _, _ ->
                 prefs.camName = name.text.toString().ifBlank { prefs.camName }
-                findViewById<TextView>(R.id.title).text = "🏠 ${prefs.camName}"
+                setTitles()
                 prefs.host = host.text.toString().ifBlank { prefs.host }
                 rtsp.text.toString().toIntOrNull()?.let { prefs.rtspPort = it }
                 ptz.text.toString().toIntOrNull()?.let { prefs.ptzPort = it }

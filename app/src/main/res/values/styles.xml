@@ -93,12 +93,10 @@
 
     <!-- 가로 전체화면 왼쪽 기능 버튼 -->
     <style name="LandAction">
-        <item name="android:layout_width">46dp</item>
-        <item name="android:layout_height">46dp</item>
-        <item name="android:layout_marginTop">6dp</item>
-        <item name="android:layout_marginBottom">6dp</item>
-        <item name="android:background">@drawable/btn_land</item>
-        <item name="android:padding">11dp</item>
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">?android:attr/selectableItemBackgroundBorderless</item>
+        <item name="android:padding">12dp</item>
         <item name="android:scaleType">fitCenter</item>
         <item name="android:tint">#FFFFFFFF</item>
     </style>
