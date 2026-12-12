@@ -171,7 +171,8 @@ object Remote {
     fun sendText(prefs: Prefs, text: String) { postLog(prefs, "[${Build.MODEL}] $text") }
 
     private fun postLog(prefs: Prefs, body: String): Boolean = runCatching {
-        val c = java.net.URL("http://${prefs.linkHost}:${prefs.linkPtzPort}/cgi-bin/applog.cgi")   // 밖에서도 (Tailscale 로) 보냄.openConnection() as java.net.HttpURLConnection
+        // 밖에서도 (Tailscale 로) 보냄
+        val c = java.net.URL("http://${prefs.linkHost}:${prefs.linkPtzPort}/cgi-bin/applog.cgi").openConnection() as java.net.HttpURLConnection
         c.connectTimeout = 2000; c.readTimeout = 3000
         c.requestMethod = "POST"; c.doOutput = true
         c.outputStream.use { it.write(body.toByteArray()) }
