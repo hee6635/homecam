@@ -61,6 +61,8 @@ static void load_libs(void)
     *(void **)&p_ev_default_loop = need_sym(l_ev, "ev_default_loop");
     *(void **)&p_ev_run = need_sym(l_ev, "ev_run");
     *(void **)&p_shbf_rcv_global_init = need_sym(l_shbf, "shbf_rcv_global_init");
+    *(void **)&p_shbf_get_size = need_sym(l_shbf, "shbf_get_size");
+    *(void **)&p_shbf_free = need_sym(l_shbf, "shbf_free");
     *(void **)&p_shbfev_rcv_create = need_sym(l_shbfev, "shbfev_rcv_create");
     *(void **)&p_shbfev_rcv_event = need_sym(l_shbfev, "shbfev_rcv_event");
     *(void **)&p_shbfev_rcv_start = need_sym(l_shbfev, "shbfev_rcv_start");
@@ -72,6 +74,42 @@ static volatile int g_ready;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int on_data(int *user, void *buf) { (void)user; (void)buf; return 0; }
+
+/* microphone level (to hear, from the camera itself, whether the speaker makes sound) */
+static int (*p_shbf_get_size)(void *);
+static void (*p_shbf_free)(void *);
+static volatile double g_mic_sum;
+static volatile long g_mic_n;
+static int16_t alaw_dec(uint8_t a)
+{
+    a ^= 0x55;
+    int t = (a & 0x0f) << 4, seg = (a & 0x70) >> 4;
+    if (seg == 0) t += 8; else if (seg == 1) t += 0x108; else { t += 0x108; t <<= seg - 1; }
+    return (int16_t)((a & 0x80) ? t : -t);
+}
+static int on_mic(int *user, void *buf)
+{
+    (void)user;
+    if (!buf) return -1;
+    int size = p_shbf_get_size(buf);
+    const uint8_t *d = (const uint8_t *)buf + 0x20;   /* header like camrtsp HDR_SIZE */
+    double s = 0;
+    for (int i = 0; i < size - 0x20; i++) { double v = alaw_dec(d[i]); s += v * v; }
+    pthread_mutex_lock(&g_lock);
+    g_mic_sum += s; g_mic_n += size > 0x20 ? size - 0x20 : 0;
+    pthread_mutex_unlock(&g_lock);
+    p_shbf_free(buf);
+    return 0;
+}
+/* RMS of the mic since the last call */
+static double mic_level(void)
+{
+    pthread_mutex_lock(&g_lock);
+    double r = g_mic_n ? sqrt(g_mic_sum / g_mic_n) : -1;
+    g_mic_sum = 0; g_mic_n = 0;
+    pthread_mutex_unlock(&g_lock);
+    return r;
+}
 static void on_closed(int *user) { (void)user; LOG("audio_play closed"); g_ready = 0; exit(5); }
 static void on_start(int *user) { (void)user; LOG("audio_play connected"); g_ready = 1; }
 
@@ -87,6 +125,9 @@ static void *ev_thread(void *arg)
     p_shbfev_rcv_event(g_hdl, 1, (void *)on_closed, &id);
     p_shbfev_rcv_event(g_hdl, 0, (void *)on_start, &id);
     p_shbfev_rcv_start(g_hdl);
+    static int mic_id = 2;
+    void *mh = p_shbfev_rcv_create(loop, "/run/audio_in");
+    if (mh) { p_shbfev_rcv_event(mh, 2, (void *)on_mic, &mic_id); p_shbfev_rcv_start(mh); }
     g_ready = 1;   /* some builds never call on_start for a sender-only receiver */
     p_ev_run(loop, 0);
     LOG("event loop ended");
@@ -117,16 +158,17 @@ static void sleep_us(long us) { struct timespec t = {us / 1000000, (us % 1000000
 
 /* test tone: 2 s of 440 Hz, 8 kHz G.711 A-law (what the speaker plays: 1 byte per sample),
  * `chunk` bytes per message, the first `pre` messages at once, the rest in real time */
-static void tone(int chunk, int pre)
+static void tone(int chunk, int pre, int pcm)
 {
-    static uint8_t buf[8192];
+    static uint8_t buf[16384];
     if (chunk > (int)sizeof buf) chunk = sizeof buf;
     int k = 0;
-    long period = 125L * chunk;                       /* µs: 8000 bytes per second */
+    long period = (pcm ? 62.5 : 125.0) * chunk;       /* µs: 8000 samples per second */
     int frames = (int)(2000000L / period);
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
     for (int f = 0; f < frames; f++) {
-        for (int i = 0; i < chunk; i++, k++) buf[i] = alaw((int16_t)(9000 * sin(2 * M_PI * 440 * k / 8000.0)));
+        if (pcm) for (int i = 0; i < chunk / 2; i++, k++) ((int16_t *)buf)[i] = (int16_t)(9000 * sin(2 * M_PI * 440 * k / 8000.0));
+        else for (int i = 0; i < chunk; i++, k++) buf[i] = alaw((int16_t)(9000 * sin(2 * M_PI * 440 * k / 8000.0)));
         send_msg(buf, chunk);
         if (f >= pre) {
             long due = (long)(f + 1 - pre) * period;
@@ -231,10 +273,11 @@ static void talk(int c)
 
 int main(int argc, char **argv)
 {
-    int port = 8556, test = 0, chunk = 1024, pre = 0;
+    int port = 8556, test = 0, chunk = 1024, pre = 0, pcm = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-p") && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-t")) test = 1;
+        else if (!strcmp(argv[i], "-P")) pcm = 1;
         else if (!strcmp(argv[i], "-c") && i + 1 < argc) chunk = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-b") && i + 1 < argc) pre = atoi(argv[++i]);
     }
@@ -246,7 +289,15 @@ int main(int argc, char **argv)
     sleep_us(200000);
     send_msg("SOUND_UNBAN", 11);
 
-    if (test) { tone(chunk, pre); sleep_us(500000); return 0; }
+    if (test) {
+        sleep_us(300000); mic_level(); sleep_us(1000000);
+        double quiet = mic_level();
+        tone(chunk, pre, pcm);
+        double during = mic_level();
+        sleep_us(500000);
+        LOG("mic level: quiet %.0f, during tone %.0f", quiet, during);
+        return 0;
+    }
 
     int ls = socket(AF_INET, SOCK_STREAM, 0), one = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
