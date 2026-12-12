@@ -553,6 +553,8 @@ class MainActivity : Activity() {
         override fun run() {
             if (!Talk.active) return
             showTalk(true, Talk.speaking)
+            // 영상이 다시 연결되면 새 플레이어는 소리가 켜져 있음 → 늦게 오는 내 목소리가 다시 들림. 계속 끔
+            player?.let { if (it.volume != 0) it.volume = 0 }
             ui.postDelayed(this, 150)
         }
     }
