@@ -1076,7 +1076,11 @@ class MainActivity : Activity() {
                         toast("로그인했어요. 이제 밖에서도 볼 수 있어요")
                         dlg.dismiss()
                         done()
-                    }.onFailure { e -> info.text = "로그인 못 했어요: ${e.message}" }
+                    }.onFailure { e ->
+                        info.text = "로그인 못 했어요: ${e.message}\n\n" + Remote.logs().lines().takeLast(12).joinToString("\n")
+                        info.setTextIsSelectable(true)
+                        Thread { Remote.sendLogs(prefs, "login failed: ${e.message}") }.start()
+                    }
                 }
             }.start()
         }

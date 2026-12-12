@@ -82,6 +82,22 @@ object Remote {
         return tsbridge.Tsbridge.loginURL()
     }
 
+    /** Tailscale 쪽 기록 (문제 찾기용, 키는 지워져 있음) */
+    fun logs(): String = if (!available) "" else runCatching { tsbridge.Tsbridge.logs() }.getOrElse { "" }
+
+    /** 기록을 카메라에 보냄 (집 와이파이일 때, /tmp/applog.txt) — 문제를 찾을 수 있게 */
+    fun sendLogs(prefs: Prefs, what: String) {
+        runCatching {
+            val body = "[$what] model=${Build.MODEL} sdk=${Build.VERSION.SDK_INT} state=${state()}\n" + logs()
+            val c = java.net.URL("http://${prefs.host}:${prefs.ptzPort}/cgi-bin/applog.cgi").openConnection() as java.net.HttpURLConnection
+            c.connectTimeout = 2000; c.readTimeout = 3000
+            c.requestMethod = "POST"; c.doOutput = true
+            c.outputStream.use { it.write(body.toByteArray()) }
+            c.inputStream.use { it.readBytes() }
+            c.disconnect()
+        }
+    }
+
     fun logout() {
         runCatching { tsbridge.Tsbridge.logout() }
         via = false

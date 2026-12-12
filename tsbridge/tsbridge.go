@@ -10,9 +10,13 @@ package tsbridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +32,31 @@ var (
 	startErr string
 	forwards = map[string]int{} // target -> local port
 )
+
+// last log lines of the node, for Logs() (shown in the app when something fails)
+var (
+	logMu  sync.Mutex
+	logBuf []string
+	keyRe  = regexp.MustCompile(`tskey-[A-Za-z0-9_-]+`)
+)
+
+func logf(format string, args ...any) {
+	line := time.Now().Format("15:04:05 ") + strings.TrimRight(fmt.Sprintf(format, args...), "\n")
+	line = keyRe.ReplaceAllString(line, "tskey-…") // never keep a key in the log
+	logMu.Lock()
+	logBuf = append(logBuf, line)
+	if len(logBuf) > 400 {
+		logBuf = logBuf[len(logBuf)-400:]
+	}
+	logMu.Unlock()
+}
+
+// Logs returns the last log lines (newest last).
+func Logs() string {
+	logMu.Lock()
+	defer logMu.Unlock()
+	return strings.Join(logBuf, "\n")
+}
 
 func init() {
 	// Android 11+ forbids the netlink calls Go's net.Interfaces uses; anet lists the interfaces
@@ -59,7 +88,8 @@ func Start(dir, hostname string) error {
 	s := &tsnet.Server{
 		Dir:      dir,
 		Hostname: hostname,
-		Logf:     func(string, ...any) {},
+		Logf:     logf,
+		UserLogf: logf,
 	}
 	if err := s.Start(); err != nil {
 		startErr = err.Error()
@@ -163,15 +193,24 @@ func LoginWithKey(dir, hostname, key string) error {
 		srv.Close()
 		srv = nil
 	}
+	// start clean: a half-done browser login left in dir can keep the key from being used
+	if ents, err := os.ReadDir(dir); err == nil {
+		for _, e := range ents {
+			os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
+	logf("login with auth key")
 	os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
 	s := &tsnet.Server{
 		Dir:      dir,
 		Hostname: hostname,
 		AuthKey:  key,
-		Logf:     func(string, ...any) {},
+		Logf:     logf,
+		UserLogf: logf,
 	}
 	if err := s.Start(); err != nil {
 		startErr = err.Error()
+		logf("start: %v", err)
 		mu.Unlock()
 		return err
 	}
