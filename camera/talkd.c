@@ -102,6 +102,13 @@ static uint8_t alaw(int16_t pcm)
     return (uint8_t)((sign | (exp << 4) | mant) ^ 0xd5);
 }
 
+static double now_msf(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
+
 static long now_ms(void)
 {
     struct timespec t;
@@ -118,7 +125,7 @@ static volatile int g_echo_gain = 100, g_echo_tail = 400;
  * the speaker was playing when the frame started (-1: nothing), so the app can line up what it
  * sent with what comes back, without guessing the network delay. */
 static volatile int g_tagged;
-struct played { long idx, start_ms, len; };     /* app samples [idx, idx+len) start at start_ms */
+struct played { long idx; double start_ms; long len; };  /* app samples [idx, idx+len) start at start_ms (idx -1: silence) */
 static struct played g_play[128];
 static volatile unsigned g_play_n;
 static long play_index(double t)
@@ -128,7 +135,7 @@ static long play_index(double t)
         const struct played *p = &g_play[(n - 1 - k) % 128];
         /* past the end of a played chunk come the app samples that were skipped as silence, so
          * keep counting (the app has them as zeros); the real speaker also lags this estimate */
-        if (p->start_ms <= t) return p->idx + (long)((t - p->start_ms) * 8);
+        if (p->start_ms <= t) return p->idx < 0 ? -1 : p->idx + (long)((t - p->start_ms) * 8);
     }
     return -1;
 }
@@ -160,7 +167,7 @@ static int on_mic(int *user, void *buf)
              * itself runs at a steady 8000 samples a second: count its samples and take the
              * earliest-looking arrival as the clock (creeping up slowly for drift) */
             static double t0; static long mc; static int have;
-            double cand = (double)now_ms() - (mc + n) / 8.0;
+            double cand = now_msf() - (mc + n) / 8.0;
             if (!have || cand < t0) { t0 = cand; have = 1; } else t0 += 0.01;
             long idx = play_index(t0 + mc / 8.0);
             mc += n;
@@ -296,6 +303,56 @@ static void tlog(const char *fmt, ...)
     fputc('\n', g_log); fflush(g_log);
 }
 
+/* ---- steady speaker feed (ALW2): the speaker gets exactly one chunk every chunk-duration from
+ * talkd's own clock, silence when there is no voice. The delay from talkd to the speaker then
+ * stays the same for the whole talk, which is what the app's echo canceller needs. Received
+ * voice waits in a small jitter buffer (pre chunks; more than max_ahead ms extra is dropped). */
+static struct {
+    pthread_mutex_t m;
+    uint8_t buf[65536];
+    int len;
+    long idx;                                       /* app sample index of buf[0] */
+    volatile int run;
+    struct conf cf;
+    unsigned long played, silent, dropped, under;
+} g_jb = { PTHREAD_MUTEX_INITIALIZER };
+
+static void *player(void *arg)
+{
+    (void)arg;
+    const struct conf *cf = &g_jb.cf;
+    int bps = cf->alaw ? 1 : 2, chunk = cf->chunk, samples = chunk / bps;
+    double period = samples / 8.0;
+    static uint8_t msg[16384], sil[16384];
+    memset(sil, cf->alaw ? 0xd5 : 0, sizeof sil);
+    int target = chunk * (cf->pre + 1), maxlen = target + cf->max_ahead * 8 * bps;
+    if (maxlen > (int)sizeof g_jb.buf) maxlen = sizeof g_jb.buf;
+    int started = 0;
+    double T0 = now_msf() + 5;
+    for (long k = 0; g_jb.run; k++) {
+        double due = T0 + k * period, now = now_msf();
+        if (due > now) sleep_us((long)((due - now) * 1000));
+        long idx = -1;
+        const uint8_t *p = sil;
+        pthread_mutex_lock(&g_jb.m);
+        while (g_jb.len > maxlen) {                 /* fell behind: drop the oldest, keep the delay */
+            memmove(g_jb.buf, g_jb.buf + chunk, g_jb.len - chunk); g_jb.len -= chunk; g_jb.idx += samples; g_jb.dropped++;
+        }
+        if (!started && g_jb.len >= target) started = 1;
+        if (started && g_jb.len >= chunk) {
+            memcpy(msg, g_jb.buf, chunk);
+            memmove(g_jb.buf, g_jb.buf + chunk, g_jb.len - chunk); g_jb.len -= chunk;
+            idx = g_jb.idx; g_jb.idx += samples; p = msg; g_jb.played++;
+        } else { if (started) g_jb.under++; started = 0; g_jb.silent++; }
+        pthread_mutex_unlock(&g_jb.m);
+        send_msg(p, chunk);
+        unsigned n = g_play_n;
+        g_play[n % 128] = (struct played){ idx, due, samples };
+        g_play_n = n + 1;
+    }
+    return NULL;
+}
+
 static void talk(int c)
 {
     struct conf cf;
@@ -327,6 +384,12 @@ static void talk(int c)
     }
     tlog("input: %s%s", in_alaw ? "A-law" : "PCM16", g_tagged ? ", app cancels echo" : "");
     long app_idx = 0, out_idx = 0;                 /* app samples received / first app sample in out[] */
+    pthread_t pl; int steady = g_tagged && cf.chunk <= 16384;
+    if (steady) {
+        g_jb.cf = cf; g_jb.len = 0; g_jb.idx = 0; g_jb.run = 1;
+        g_jb.played = g_jb.silent = g_jb.dropped = g_jb.under = 0;
+        pthread_create(&pl, NULL, player, NULL);
+    }
     pthread_mutex_lock(&g_lock); g_client = c; pthread_mutex_unlock(&g_lock);   /* mic goes back from now on */
     static int16_t dec[1024];
     for (;;) {
@@ -355,6 +418,18 @@ static void talk(int c)
             else { out[olen++] = (uint8_t)(v & 0xff); out[olen++] = (uint8_t)((v >> 8) & 0xff); }
         }
         if (!in_alaw && carry) inb[0] = inb[n * 2];
+        if (steady) {                                /* the player thread takes it from here */
+            pthread_mutex_lock(&g_jb.m);
+            if (g_jb.len + olen > (int)sizeof g_jb.buf) {   /* cannot happen with max_ahead; be safe */
+                int drop = g_jb.len + olen - (int)sizeof g_jb.buf;
+                drop = (drop + cf.chunk - 1) / cf.chunk * cf.chunk; if (drop > g_jb.len) drop = g_jb.len;
+                memmove(g_jb.buf, g_jb.buf + drop, g_jb.len - drop); g_jb.len -= drop; g_jb.idx += cf.alaw ? drop : drop / 2;
+            }
+            memcpy(g_jb.buf + g_jb.len, out, olen); g_jb.len += olen;
+            pthread_mutex_unlock(&g_jb.m);
+            olen = 0;
+            continue;
+        }
         if (!started && olen >= cf.chunk * (cf.pre + 1)) started = 1;
         int sent = 0;
         while (started && olen - sent >= cf.chunk) {
@@ -373,7 +448,7 @@ static void talk(int c)
                 send_msg(out + sent, cf.chunk);
                 {
                     unsigned k = g_play_n;
-                    g_play[k % 128] = (struct played){ out_idx + (cf.alaw ? sent : sent / 2), q_end, samples };
+                    g_play[k % 128] = (struct played){ out_idx + (cf.alaw ? sent : sent / 2), (double)q_end, samples };
                     g_play_n = k + 1;
                 }
                 q_end += samples / 8;
@@ -385,6 +460,12 @@ static void talk(int c)
         }
         if (sent) { memmove(out, out + sent, olen - sent); olen -= sent; out_idx += cf.alaw ? sent : sent / 2; }
         if (olen > (int)sizeof out - 2048) olen = 0;   /* never: bounded by chunk * (pre + 1) */
+    }
+    if (steady) {
+        sleep_us(cf.pre * 70000 + 100000);          /* let the last voice play */
+        g_jb.run = 0; pthread_join(pl, NULL);
+        msgs = g_jb.played; dropped = g_jb.dropped; skipped_quiet = g_jb.silent;
+        tlog("steady feed: %lu voice chunks, %lu silent, %lu underruns, %lu dropped", g_jb.played, g_jb.silent, g_jb.under, g_jb.dropped);
     }
     pthread_mutex_lock(&g_lock); g_client = -1; g_tagged = 0; g_play_n = 0; pthread_mutex_unlock(&g_lock);
     if (olen > 0 && started) { send_msg(out, olen); msgs++; }
