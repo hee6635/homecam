@@ -114,6 +114,22 @@ static long now_ms(void)
  * knows exactly when its speaker plays, so this does not depend on the network delay. */
 static volatile long g_spk_end;                 /* ms (now_ms) when the speaker queue runs out */
 static volatile int g_echo_gain = 100, g_echo_tail = 400;
+/* ALW2 talkers cancel the echo themselves: each mic frame goes back with the app sample index
+ * the speaker was playing when the frame started (-1: nothing), so the app can line up what it
+ * sent with what comes back, without guessing the network delay. */
+static volatile int g_tagged;
+struct played { long idx, start_ms, len; };     /* app samples [idx, idx+len) start at start_ms */
+static struct played g_play[128];
+static volatile unsigned g_play_n;
+static long play_index(long t)
+{
+    unsigned n = g_play_n;
+    for (unsigned k = 0; k < 128 && k < n; k++) {
+        const struct played *p = &g_play[(n - 1 - k) % 128];
+        if (p->start_ms <= t) return t < p->start_ms + p->len / 8 ? p->idx + (t - p->start_ms) * 8 : -1;
+    }
+    return -1;
+}
 static float g_cur_gain = 1;
 static int on_mic(int *user, void *buf)
 {
@@ -135,6 +151,16 @@ static int on_mic(int *user, void *buf)
             g_cur_gain += (want - g_cur_gain) * (want < g_cur_gain ? 0.06f : 0.002f);
             o[i] = alaw((int16_t)(alaw_dec(d[i]) * g_cur_gain));
         }
+        if (g_tagged) {
+            /* frame: 'E' 'C', int32 index (LE) of the first sample, uint16 length, then A-law */
+            static uint8_t fr[4096 + 8];
+            long idx = play_index(now_ms() - n / 8);
+            fr[0] = 'E'; fr[1] = 'C';
+            for (int b = 0; b < 4; b++) fr[2 + b] = (uint8_t)(((unsigned long)idx >> (8 * b)) & 0xff);
+            fr[6] = (uint8_t)(n & 0xff); fr[7] = (uint8_t)(n >> 8);
+            memcpy(fr + 8, o, n);
+            send(g_client, fr, n + 8, MSG_DONTWAIT | MSG_NOSIGNAL);
+        } else
         send(g_client, o, n, MSG_DONTWAIT | MSG_NOSIGNAL);   /* never wait: a slow phone just misses audio */
     }
     g_mic_sum += s; g_mic_n += size > 0x20 ? size - 0x20 : 0;
@@ -269,7 +295,6 @@ static void talk(int c)
     tlog("talker connected: fmt=%s chunk=%d pre=%d gain=%d aec=%s echo_gain=%d echo_tail=%d", cf.alaw ? "alaw" : "pcm", cf.chunk, cf.pre, cf.gain, cf.aec ? "on" : "off", cf.echo_gain, cf.echo_tail);
     double quiet = mic_level();                     /* camera mic before the voice */
     g_echo_gain = cf.echo_gain; g_echo_tail = cf.echo_tail; g_spk_end = 0;
-    pthread_mutex_lock(&g_lock); g_client = c; pthread_mutex_unlock(&g_lock);
     FILE *f = fopen("/tmp/talking", "w"); if (f) fclose(f);
     send_msg("SOUND_UNBAN", 11);
 
@@ -286,9 +311,14 @@ static void talk(int c)
     {
         uint8_t hdr[4]; int got = 0;
         while (got < 4) { int r = (int)recv(c, hdr + got, 4 - got, MSG_PEEK); if (r <= 0) break; got = r; if (got < 4) sleep_us(5000); }
-        if (got == 4 && !memcmp(hdr, "ALW1", 4)) { recv(c, hdr, 4, 0); in_alaw = 1; }
+        if (got == 4 && (!memcmp(hdr, "ALW1", 4) || !memcmp(hdr, "ALW2", 4))) {
+            recv(c, hdr, 4, 0); in_alaw = 1;
+            if (hdr[3] == '2') { g_tagged = 1; g_echo_gain = 100; }   /* the app cancels the echo itself */
+        }
     }
-    tlog("input: %s", in_alaw ? "A-law" : "PCM16");
+    tlog("input: %s%s", in_alaw ? "A-law" : "PCM16", g_tagged ? ", app cancels echo" : "");
+    long app_idx = 0, out_idx = 0;                 /* app samples received / first app sample in out[] */
+    pthread_mutex_lock(&g_lock); g_client = c; pthread_mutex_unlock(&g_lock);   /* mic goes back from now on */
     static int16_t dec[1024];
     for (;;) {
         int r = (int)recv(c, inb + carry, sizeof in - carry, 0);
@@ -299,11 +329,13 @@ static void talk(int c)
             in_bytes += 2L * r;                         /* counted as PCM bytes (seconds stay right) */
             for (int i = 0; i < r; i++) dec[i] = alaw_dec(inb[i]);
             n = r; src = dec;
+            app_idx += n;
         } else {
             in_bytes += r;
             n = (r + carry) / 2;
             carry = (r + carry) & 1;
             src = in;
+            app_idx += n;
         }
         for (int i = 0; i < n; i++) {
             long v = (long)src[i] * cf.gain / 100;
@@ -330,6 +362,11 @@ static void talk(int c)
             else if (q_end - now > cf.max_ahead) dropped++;
             else {
                 send_msg(out + sent, cf.chunk);
+                {
+                    unsigned k = g_play_n;
+                    g_play[k % 128] = (struct played){ out_idx + (cf.alaw ? sent : sent / 2), q_end, samples };
+                    g_play_n = k + 1;
+                }
                 q_end += samples / 8;
                 g_spk_end = q_end;
                 msgs++;
@@ -337,10 +374,10 @@ static void talk(int c)
             }
             sent += cf.chunk;
         }
-        if (sent) { memmove(out, out + sent, olen - sent); olen -= sent; }
+        if (sent) { memmove(out, out + sent, olen - sent); olen -= sent; out_idx += cf.alaw ? sent : sent / 2; }
         if (olen > (int)sizeof out - 2048) olen = 0;   /* never: bounded by chunk * (pre + 1) */
     }
-    pthread_mutex_lock(&g_lock); g_client = -1; pthread_mutex_unlock(&g_lock);
+    pthread_mutex_lock(&g_lock); g_client = -1; g_tagged = 0; g_play_n = 0; pthread_mutex_unlock(&g_lock);
     if (olen > 0 && started) { send_msg(out, olen); msgs++; }
     unlink("/tmp/talking");
     sleep_us(300000);
