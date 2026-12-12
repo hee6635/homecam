@@ -911,8 +911,8 @@ class MainActivity : Activity() {
                     res.onSuccess { url ->
                         prefs.remoteOn = true
                         if (url.isNotEmpty()) {
-                            toast("Tailscale 계정으로 로그인하고 '연결'을 눌러주세요")
-                            startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url)))
+                            toast("로그인하고 '연결(Connect)'을 누른 뒤 ✕ 로 닫아주세요")
+                            openLoginTab(url)
                         }
                         showTs()
                     }.onFailure { tsInfo.text = "로그인 페이지를 못 열었어요: ${it.message}" }
@@ -991,7 +991,7 @@ class MainActivity : Activity() {
             }
         })
 
-        AlertDialog.Builder(this)
+        val dlg = AlertDialog.Builder(this)
             .setTitle("설정  (${BuildConfig.VERSION_NAME})")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("저장") { _, _ ->
@@ -1030,6 +1030,34 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("취소", null)
             .show()
+        // 로그인하고 돌아오면 상태가 바로 바뀌어 보이게
+        val tsTick = object : Runnable {
+            override fun run() {
+                if (!dlg.isShowing) return
+                if (tsInfo.text != "로그인 페이지를 여는 중…") showTs()
+                ui.postDelayed(this, 1_000)
+            }
+        }
+        ui.postDelayed(tsTick, 1_000)
+    }
+
+    /**
+     * Tailscale 로그인 페이지를 앱 위에 뜨는 브라우저 창(커스텀 탭)으로 엶. 브라우저를 직접
+     * 지정해서, 폰에 깔린 Tailscale 앱이 주소를 가로채지 않게 함. (앱 안 WebView 는 구글
+     * 로그인이 막혀 있어서 안 씀)
+     */
+    private fun openLoginTab(url: String) {
+        val uri = Uri.parse(url)
+        val tab = androidx.browser.customtabs.CustomTabsIntent.Builder()
+            .setShowTitle(true)
+            .build()
+        val pkg = androidx.browser.customtabs.CustomTabsClient.getPackageName(this, null)
+        if (pkg != null) tab.intent.setPackage(pkg)
+        try {
+            tab.launchUrl(this, uri)
+        } catch (e: Exception) {
+            startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri).setPackage(pkg))
+        }
     }
 
     private fun recStatusText(st: JSONObject): String {
