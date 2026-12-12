@@ -519,49 +519,59 @@ class MainActivity : Activity() {
 
     // ───────── 양방향 대화: 누르고 있는 동안 내 목소리가 카메라 스피커로 ─────────
 
-    @SuppressLint("ClickableViewAccessibility")
     private fun setupTalk() {
         val tv = findViewById<TextView>(R.id.actTalk)
         showTalk(false)
-        tv.setOnTouchListener { v, e ->
-            when (e.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> {
-                    if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
-                        return@setOnTouchListener true
-                    }
-                    v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                    showTalk(true)
-                    Talk.start(prefs.linkHost, prefs.linkTalkPort) { err ->
-                        ui.post {
-                            showTalk(false)
-                            if (err != null) toast("말하기 안 됨: $err")
-                        }
-                    }
-                    true
-                }
-                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                    Talk.stop(); showTalk(false); true
-                }
-                else -> true
+        tv.setOnClickListener { v ->
+            if (Talk.active) { Talk.stop(); return@setOnClickListener }
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
+                return@setOnClickListener
             }
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            showTalk(true)
+            player?.volume = 0                      // 영상 소리는 늦으니, 대화 중엔 바로 오는 소리만
+            Talk.start(applicationContext, prefs.linkHost, prefs.linkTalkPort) { err ->
+                ui.post {
+                    showTalk(false)
+                    player?.volume = 100
+                    if (err != null) toast("대화 안 됨: $err")
+                }
+            }
+            ui.post(talkTick)
         }
     }
 
-    private fun showTalk(on: Boolean) {
-        val tv = findViewById<TextView>(R.id.actTalk)
-        tv.text = if (on) "말하는 중…" else "누르고 말하기"
-        tv.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
-            if (on) 0xFFFF4D4D.toInt() else 0xFF7F8C9D.toInt())
-        tv.alpha = 1f
+    /** 대화 중: 내가 말하는 동안은 '말하는 중' 으로 */
+    private val talkTick = object : Runnable {
+        override fun run() {
+            if (!Talk.active) return
+            showTalk(true, Talk.speaking)
+            ui.postDelayed(this, 150)
+        }
     }
 
+    private fun showTalk(on: Boolean, speaking: Boolean = false) {
+        val tv = findViewById<TextView>(R.id.actTalk)
+        tv.text = when {
+            !on -> "양방향 대화"
+            speaking -> "말하는 중…"
+            else -> "대화 중 · 끄기"
+        }
+        tv.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
+            when {
+                speaking -> 0xFFFF4D4D.toInt()
+                on -> 0xFF2ECC71.toInt()
+                else -> 0xFF7F8C9D.toInt()
+            })
+        tv.alpha = 1f
+    }
     @Deprecated("Deprecated in Java")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_MIC) {
             if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED)
-                toast("이제 버튼을 누르고 있는 동안 말하면 카메라에서 나와요")
+                toast("이제 양방향 대화를 누르면 카메라와 대화할 수 있어요")
             else toast("마이크를 허용해야 말할 수 있어요")
         }
     }

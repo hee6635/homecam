@@ -1,70 +1,191 @@
 package com.homecam.viewer
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import java.net.InetSocketAddress
 import java.net.Socket
+import kotlin.math.sqrt
 
 /**
- * 양방향 대화: 버튼을 누르는 동안 폰 마이크 소리를 카메라 talkd 로 보냄
- * (16비트 PCM, 8 kHz, 모노, 그대로). 카메라 스피커에 맞게 바꾸는 일은 카메라 쪽
- * (/mnt/data/etc/talk.conf)에서 하므로, 소리를 고칠 때 앱 업데이트가 필요 없음.
+ * 양방향 대화 (전화처럼 양쪽이 동시에 말함).
+ *
+ * - 폰 마이크 → 카메라 talkd (16비트 PCM, 8 kHz, 모노). 카메라 스피커에 맞게 바꾸는 일은
+ *   카메라 쪽 (/mnt/data/etc/talk.conf) 이 함.
+ * - 카메라 마이크 ← 같은 연결로 바로 돌아옴 (A-law 8 kHz). 영상 스트림을 거치지 않으므로
+ *   여유분이 거의 없음 (영상보다 목소리가 먼저 들림).
+ * - 메아리 막기: 폰 쪽은 안드로이드 통화용 울림 제거, 카메라 쪽은 내가 말하는 동안과
+ *   그 뒤 잠깐 카메라 소리를 줄임 (내 목소리가 카메라 스피커 → 카메라 마이크로 돌아오는 것).
  */
 object Talk {
+    private const val RATE = 8000
+    private const val FRAME = 320                 // 40 ms
+    /** 내 말이 카메라를 돌아 다시 오는 데 걸리는 시간보다 길게 */
+    private const val DUCK_TAIL_MS = 700L
+    /** 말 끝에 마이크를 바로 닫지 않는 시간 */
+    private const val HANG_MS = 300L
+    /** 줄였을 때 카메라 소리 크기 */
+    private const val DUCK_GAIN = 0.08f
+    /** 이보다 오래 밀린 카메라 소리는 버림 (지연이 쌓이지 않게) */
+    private const val MAX_BACKLOG_MS = 250
+
     @Volatile private var running = false
-    private var thread: Thread? = null
+    @Volatile private var sock: Socket? = null
+    @Volatile private var duckUntil = 0L
+    @Volatile var speaking = false
+        private set
 
     val active get() = running
 
-    /** onEnd(null) = 잘 끝남, onEnd("…") = 문제 (UI 스레드 아님) */
+    private var savedMode = AudioManager.MODE_NORMAL
+    @Suppress("DEPRECATION") private var savedSpeaker = false
+
+    /** onEnd(null) = 끝남, onEnd("…") = 문제 (UI 스레드 아님) */
     @SuppressLint("MissingPermission")
-    fun start(host: String, port: Int, onEnd: (String?) -> Unit) {
+    fun start(ctx: Context, host: String, port: Int, onEnd: (String?) -> Unit) {
         if (running) return
         running = true
-        thread = Thread {
+        val am = ctx.getSystemService(AudioManager::class.java)
+        Thread {
             var err: String? = null
             var rec: AudioRecord? = null
-            var sock: Socket? = null
+            var track: AudioTrack? = null
+            var aec: AcousticEchoCanceler? = null
+            var ns: NoiseSuppressor? = null
+            var rx: Thread? = null
             try {
-                val rate = 8000
-                val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate,
-                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, 3200) * 2)
+                useSpeakerForCall(am, true)
+                val minIn = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, RATE,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minIn, FRAME * 2) * 2)
                 if (rec.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("마이크를 열 수 없어요")
-                sock = Socket().apply {
+                if (AcousticEchoCanceler.isAvailable()) aec = AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
+                if (NoiseSuppressor.isAvailable()) ns = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
+
+                val minOut = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                val tb = AudioTrack.Builder()
+                    .setAudioAttributes(AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                    .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setBufferSizeInBytes(maxOf(minOut, FRAME * 2 * 2))
+                if (Build.VERSION.SDK_INT >= 26) tb.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                track = tb.build()
+                track.play()
+
+                val s = Socket().apply {
                     tcpNoDelay = true
                     connect(InetSocketAddress(host, port), 3000)
                 }
-                val out = sock.getOutputStream()
-                val buf = ShortArray(320)            // 40 ms
-                val bytes = ByteArray(640)
+                sock = s
+                val input = s.getInputStream()
+                val out = s.getOutputStream()
+
+                // 카메라 소리 받기 → 바로 틀기
+                val t = track
+                rx = Thread {
+                    val a = ByteArray(FRAME)
+                    val pcm = ShortArray(FRAME)
+                    var written = 0L
+                    try {
+                        while (running) {
+                            val n = input.read(a)
+                            if (n <= 0) break
+                            val backlog = written - (t.playbackHeadPosition.toLong() and 0xffffffffL)
+                            if (backlog > RATE * MAX_BACKLOG_MS / 1000) continue      // 밀렸으면 버려서 따라잡음
+                            val g = if (System.currentTimeMillis() < duckUntil) DUCK_GAIN else 1f
+                            for (i in 0 until n) pcm[i] = (ALAW[a[i].toInt() and 0xff] * g).toInt().toShort()
+                            t.write(pcm, 0, n)
+                            written += n
+                        }
+                    } catch (_: Throwable) { }
+                    running = false
+                }.apply { start() }
+
+                // 내 목소리 보내기 (말할 때만; 조용할 땐 0 을 보내 카메라 스피커 잡음을 막음)
+                val buf = ShortArray(FRAME)
+                val bytes = ByteArray(FRAME * 2)
+                var floor = 300.0
+                var hangUntil = 0L
                 rec.startRecording()
                 while (running) {
                     val n = rec.read(buf, 0, buf.size)
                     if (n <= 0) continue
+                    var sum = 0.0
+                    for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
+                    val rms = sqrt(sum / n)
+                    floor = if (rms < floor) rms else floor * 0.995 + rms * 0.005   // 주변 소음 수준
+                    val now = System.currentTimeMillis()
+                    if (rms > maxOf(600.0, floor * 3)) hangUntil = now + HANG_MS
+                    speaking = now < hangUntil
+                    if (speaking) duckUntil = now + DUCK_TAIL_MS
                     for (i in 0 until n) {
-                        val v = buf[i].toInt()
+                        val v = if (speaking) buf[i].toInt() else 0
                         bytes[2 * i] = (v and 0xff).toByte()
                         bytes[2 * i + 1] = ((v shr 8) and 0xff).toByte()
                     }
                     out.write(bytes, 0, 2 * n)
                 }
-                out.flush()
             } catch (t: Throwable) {
-                err = t.message ?: t.javaClass.simpleName
+                if (running) err = t.message ?: t.javaClass.simpleName
             } finally {
+                running = false
+                speaking = false
+                runCatching { sock?.close() }
+                sock = null
+                runCatching { rx?.join(1000) }
                 runCatching { rec?.stop() }
                 runCatching { rec?.release() }
-                runCatching { sock?.close() }
-                running = false
+                runCatching { aec?.release() }
+                runCatching { ns?.release() }
+                runCatching { track?.stop() }
+                runCatching { track?.release() }
+                runCatching { useSpeakerForCall(am, false) }
             }
             onEnd(err)
-        }.apply { start() }
+        }.start()
     }
 
     fun stop() {
         running = false
+        runCatching { sock?.close() }
+    }
+
+    /** 통화 모드로 바꾸고 (폰 울림 제거가 켜짐) 소리는 귀 스피커가 아니라 큰 스피커로 */
+    @Suppress("DEPRECATION")
+    private fun useSpeakerForCall(am: AudioManager, on: Boolean) {
+        if (on) {
+            savedMode = am.mode
+            savedSpeaker = am.isSpeakerphoneOn
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= 31) {
+                am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    ?.let { am.setCommunicationDevice(it) }
+            } else am.isSpeakerphoneOn = true
+        } else {
+            if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice() else am.isSpeakerphoneOn = savedSpeaker
+            am.mode = savedMode
+        }
+    }
+
+    /** G.711 A-law → 16비트 */
+    private val ALAW = ShortArray(256) { i ->
+        val a = i xor 0x55
+        var t = (a and 0x0f) shl 4
+        val seg = (a and 0x70) shr 4
+        t = when (seg) { 0 -> t + 8; 1 -> t + 0x108; else -> (t + 0x108) shl (seg - 1) }
+        (if (a and 0x80 != 0) t else -t).toShort()
     }
 }

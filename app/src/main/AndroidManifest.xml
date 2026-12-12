@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 양방향 대화: 누르고 말하는 동안만 마이크 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 대화할 때 통화 모드 + 큰 스피커 -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <application
         android:allowBackup="false"
