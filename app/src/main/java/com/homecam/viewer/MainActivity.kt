@@ -164,10 +164,10 @@ class MainActivity : Activity() {
         }
 
         // 아직 준비 중인 기능
-        comingSoon(R.id.actTalk, "양방향 대화", "카메라 스피커를 직접 쓰는 방법을 찾는 중이에요")
         comingSoon(R.id.actSiren, "경보 사이렌", "카메라 스피커를 직접 쓰는 방법을 찾는 중이에요")
         findViewById<View>(R.id.actLight).setOnClickListener { toggleLed() }
         updateLedButton(null)
+        setupTalk()
         findViewById<View>(R.id.actPreset).setOnClickListener { showPresetMenu() }
 
         // 시스템 바 영역만큼 여백 (세로일 때만; 전체화면에서는 바를 숨김)
@@ -233,6 +233,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        Talk.stop()
         active = false
         ui.removeCallbacks(clockTick)
         ui.removeCallbacks(recPoll)
@@ -514,6 +515,55 @@ class MainActivity : Activity() {
                 ui.post { then(st) }
             }
         })
+    }
+
+    // ───────── 양방향 대화: 누르고 있는 동안 내 목소리가 카메라 스피커로 ─────────
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupTalk() {
+        val tv = findViewById<TextView>(R.id.actTalk)
+        showTalk(false)
+        tv.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
+                        return@setOnTouchListener true
+                    }
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    showTalk(true)
+                    Talk.start(prefs.linkHost, prefs.linkTalkPort) { err ->
+                        ui.post {
+                            showTalk(false)
+                            if (err != null) toast("말하기 안 됨: $err")
+                        }
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    Talk.stop(); showTalk(false); true
+                }
+                else -> true
+            }
+        }
+    }
+
+    private fun showTalk(on: Boolean) {
+        val tv = findViewById<TextView>(R.id.actTalk)
+        tv.text = if (on) "말하는 중…" else "누르고 말하기"
+        tv.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
+            if (on) 0xFFFF4D4D.toInt() else 0xFF7F8C9D.toInt())
+        tv.alpha = 1f
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MIC) {
+            if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                toast("이제 버튼을 누르고 있는 동안 말하면 카메라에서 나와요")
+            else toast("마이크를 허용해야 말할 수 있어요")
+        }
     }
 
     // ───────── 카메라 LED 켜기/끄기 (켜면 마지막 색: 주황/파랑) ─────────
@@ -1164,6 +1214,8 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        /** 마이크 권한 요청 번호 */
+        private const val REQ_MIC = 71
         /** 꾹 누를 때 첫 반복까지 기다리는 시간 */
         private const val HOLD_DELAY_MS = 400L
         /** 꾹 누르고 있을 때 명령 간격 */

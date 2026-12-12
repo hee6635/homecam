@@ -65,6 +65,8 @@ class Prefs(context: Context) {
     val linkHost: String get() = if (Remote.via) "127.0.0.1" else host
     val linkRtspPort: Int get() = if (Remote.via) Remote.rtspPort else rtspPort
     val linkPtzPort: Int get() = if (Remote.via) Remote.httpPort else ptzPort
+    /** 양방향 대화 (카메라 talkd) */
+    val linkTalkPort: Int get() = if (Remote.via) Remote.talkPort else TALK_PORT
 
     fun rtspUrl(): String =
         "rtsp://$linkHost:$linkRtspPort/" + if (useMain) "mainstream" else "substream"
@@ -106,3 +108,6 @@ class Prefs(context: Context) {
     fun recUrl(query: String = ""): String =
         "http://$linkHost:$linkPtzPort/cgi-bin/rec.cgi" + if (query.isEmpty()) "" else "?$query"
 }
+
+/** 카메라 talkd 포트 (폰 마이크 → 카메라 스피커) */
+const val TALK_PORT = 8556

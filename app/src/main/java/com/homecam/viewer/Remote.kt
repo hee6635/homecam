@@ -19,6 +19,8 @@ object Remote {
         private set
     @Volatile var httpPort = 0
         private set
+    @Volatile var talkPort = 0
+        private set
 
     enum class Route { DIRECT, REMOTE, NEED_LOGIN, OFFLINE }
 
@@ -141,6 +143,7 @@ object Remote {
             } else {
                 rtspPort = tsbridge.Tsbridge.forward("${prefs.host}:${prefs.rtspPort}").toInt()
                 httpPort = tsbridge.Tsbridge.forward("${prefs.host}:${prefs.ptzPort}").toInt()
+                talkPort = tsbridge.Tsbridge.forward("${prefs.host}:$TALK_PORT").toInt()
                 via = true
                 Route.REMOTE
             }
