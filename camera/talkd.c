@@ -5,6 +5,8 @@
  * little-endian PCM, 8 kHz, mono, in real time. talkd converts it as /mnt/data/etc/talk.conf
  * says (see read_conf) and hands it to fetch_av as messages on /run/audio_play (fetch_av queues
  * each message and plays it with play_sound / MI_AO). One talker at a time. Log: /tmp/talk.log.
+ * The camera mic goes back on the same connection as it comes (G.711 A-law, 8 kHz, 320-byte
+ * frames), so the app can play the other side with almost no delay (conversation mode).
  *
  * Test: talkd -t [-c chunk bytes] [-b prebuffer messages] plays a 2 s 440 Hz A-law tone.
  */
@@ -78,6 +80,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int on_data(int *user, void *buf) { (void)user; (void)buf; return 0; }
 
 /* microphone level (to hear, from the camera itself, whether the speaker makes sound) */
+static volatile int g_client = -1;              /* the talker: gets the mic back (A-law, as is) */
 static FILE *volatile g_dump;                   /* test: raw A-law of the mic to /tmp/mic.raw */
 static volatile double g_mic_sum;
 static volatile long g_mic_n;
@@ -98,6 +101,8 @@ static int on_mic(int *user, void *buf)
     for (int i = 0; i < size - 0x20; i++) { double v = alaw_dec(d[i]); s += v * v; }
     pthread_mutex_lock(&g_lock);
     if (g_dump && size > 0x20) fwrite(d, 1, size - 0x20, g_dump);
+    if (g_client >= 0 && size > 0x20)               /* never wait: a slow phone just misses audio */
+        send(g_client, d, size - 0x20, MSG_DONTWAIT | MSG_NOSIGNAL);
     g_mic_sum += s; g_mic_n += size > 0x20 ? size - 0x20 : 0;
     pthread_mutex_unlock(&g_lock);
     p_shbf_free(buf);
@@ -234,6 +239,7 @@ static void talk(int c)
     if (cf.aec) unlink("/tmp/noaec"); else { FILE *f = fopen("/tmp/noaec", "w"); if (f) fclose(f); }
     tlog("talker connected: fmt=%s chunk=%d pre=%d gain=%d aec=%s", cf.alaw ? "alaw" : "pcm", cf.chunk, cf.pre, cf.gain, cf.aec ? "on" : "off");
     double quiet = mic_level();                     /* camera mic before the voice */
+    pthread_mutex_lock(&g_lock); g_client = c; pthread_mutex_unlock(&g_lock);
     FILE *f = fopen("/tmp/talking", "w"); if (f) fclose(f);
     send_msg("SOUND_UNBAN", 11);
 
@@ -269,6 +275,7 @@ static void talk(int c)
         if (sent) { memmove(out, out + sent, olen - sent); olen -= sent; }
         if (olen > (int)sizeof out - 2048) olen = 0;   /* never: bounded by chunk * (pre + 1) */
     }
+    pthread_mutex_lock(&g_lock); g_client = -1; pthread_mutex_unlock(&g_lock);
     if (olen > 0 && started) { send_msg(out, olen); msgs++; }
     unlink("/tmp/talking");
     sleep_us(300000);
