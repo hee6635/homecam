@@ -30,6 +30,8 @@
 static void *(*p_ev_default_loop)(unsigned int);
 static int (*p_ev_run)(void *, int);
 static void (*p_shbf_rcv_global_init)(void);
+static int (*p_shbf_get_size)(void *);
+static void (*p_shbf_free)(void *);
 static void *(*p_shbfev_rcv_create)(void *, const char *);
 static int (*p_shbfev_rcv_event)(void *, int, void *, void *);
 static int (*p_shbfev_rcv_start)(void *);
@@ -76,8 +78,6 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int on_data(int *user, void *buf) { (void)user; (void)buf; return 0; }
 
 /* microphone level (to hear, from the camera itself, whether the speaker makes sound) */
-static int (*p_shbf_get_size)(void *);
-static void (*p_shbf_free)(void *);
 static volatile double g_mic_sum;
 static volatile long g_mic_n;
 static int16_t alaw_dec(uint8_t a)
