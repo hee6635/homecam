@@ -168,7 +168,7 @@ static int on_mic(int *user, void *buf)
              * earliest-looking arrival as the clock (creeping up slowly for drift) */
             static double t0; static long mc; static int have;
             double cand = now_msf() - (mc + n) / 8.0;
-            if (!have || cand < t0) { t0 = cand; have = 1; } else t0 += 0.01;
+            if (!have || cand < t0) { t0 = cand; have = 1; } else t0 += 0.0005;   /* ~ 1 ms a minute */
             long idx = play_index(t0 + mc / 8.0);
             mc += n;
             fr[0] = 'E'; fr[1] = 'C';
