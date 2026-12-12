@@ -23,13 +23,13 @@ class EchoCanceller {
     private val pre = 64            // 찾은 delay 보다 앞쪽 여유
     private val mu = 0.5f
     private val supK = 3f
-    private val supMin = 0.03f
-    private val erlK = 2f
+    private val supMin = 0.015f
+    private val erlK = 3f
     /** 배울 때만 쓰는 고음 강조 (사람 목소리는 저음에 몰려 있어 그냥 배우면 아주 느림) */
     private val pa = 0.9f
 
     /** 스피커가 talkd 가 붙인 위치보다 늦게 내는 만큼 (샘플). 3덩어리 쿠션 기준 약 2285 */
-    @Volatile var delay = 2000
+    @Volatile var delay = lastDelay
         private set
     @Volatile var lastCorr = 0.0
         private set
@@ -56,7 +56,7 @@ class EchoCanceller {
     private var dPrev = 0f
     private var rp = 0f              // 최근 가장 큰 내 목소리 (방 울림 길이만큼)
     private var ep = 0f
-    private var erl = 1e-3f          // 내 목소리 대비 메아리 크기 (상대가 말해도 안 커지게 최소값 추적)
+    private var erl = lastErl          // 내 목소리 대비 메아리 크기 (상대가 말해도 안 커지게 최소값 추적)
 
     // 통계
     var echoIn = 0.0; var echoOut = 0.0
@@ -67,7 +67,7 @@ class EchoCanceller {
     private val hMic = FloatArray(hist)
     private val hPos = LongArray(hist)
     private var hN = 0L
-    private var nextSearch = 8000L
+    private var nextSearch = 4000L
 
     /** idx: 이 덩어리 첫 샘플 때 스피커가 틀던 내 목소리 위치 (-1: 없음). m 을 그 자리에서 고침 */
     fun process(idx: Long, m: ShortArray, n: Int) {
@@ -153,6 +153,14 @@ class EchoCanceller {
             nw.copyInto(w)
             delay = bestD
         }
+    }
+
+    /** 다음 대화를 지난번 값으로 시작 (처음 배우는 동안 새는 메아리를 줄임) */
+    fun remember() { lastDelay = delay; lastErl = erl.coerceIn(1e-5f, 1f) }
+
+    companion object {
+        @Volatile private var lastDelay = 2000
+        @Volatile private var lastErl = 1e-3f
     }
 
     fun stats(): String {

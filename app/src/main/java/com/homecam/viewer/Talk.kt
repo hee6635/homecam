@@ -149,6 +149,7 @@ object Talk {
                             written += n
                         }
                     } catch (_: Throwable) { }
+                    ec.remember()
                     val secs = (System.currentTimeMillis() - t0) / 1000.0
                     lastStats = String.format(java.util.Locale.US,
                         "talk %.1f s via %s: camera audio in %.1f s, played %.1f s, dropped %.1f s, max phone backlog %d ms; my voice frames dropped %d; %s",
