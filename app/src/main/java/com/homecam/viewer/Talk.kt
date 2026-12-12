@@ -23,24 +23,19 @@ import kotlin.math.sqrt
  *   카메라 쪽 (/mnt/data/etc/talk.conf) 이 함.
  * - 카메라 마이크 ← 같은 연결로 바로 돌아옴 (A-law 8 kHz). 영상 스트림을 거치지 않으므로
  *   여유분이 거의 없음 (영상보다 목소리가 먼저 들림).
- * - 메아리 막기: 폰 쪽은 안드로이드 통화용 울림 제거, 카메라 쪽은 내가 말하는 동안과
- *   그 뒤 잠깐 카메라 소리를 줄임 (내 목소리가 카메라 스피커 → 카메라 마이크로 돌아오는 것).
+ * - 메아리 막기: 폰 쪽은 안드로이드 통화용 울림 제거, 카메라 쪽 (내 목소리가 카메라 스피커 →
+ *   카메라 마이크로 돌아오는 것) 은 EchoCanceller 가 돌아온 소리에서 내 목소리만 빼냄.
  */
 object Talk {
     private const val RATE = 8000
     private const val FRAME = 320                 // 40 ms
-    /** 내 말이 카메라를 돌아 다시 오는 데 걸리는 시간보다 길게 */
-    private const val DUCK_TAIL_MS = 700L
     /** 말 끝에 마이크를 바로 닫지 않는 시간 */
     private const val HANG_MS = 300L
-    /** 줄였을 때 카메라 소리 크기 */
-    private const val DUCK_GAIN = 0.08f
     /** 이보다 오래 밀린 카메라 소리는 버림 (지연이 쌓이지 않게) */
     private const val MAX_BACKLOG_MS = 250
 
     @Volatile private var running = false
     @Volatile private var sock: Socket? = null
-    @Volatile private var duckUntil = 0L
     @Volatile private var txThread: Thread? = null
     @Volatile private var sentDropped = 0L
     @Volatile var speaking = false
@@ -100,7 +95,8 @@ object Talk {
                 sock = s
                 val input = s.getInputStream()
                 val out = s.getOutputStream()
-                out.write("ALW1".toByteArray())          // A-law 로 보냄 (PCM 의 절반)
+                out.write("ALW2".toByteArray())          // A-law 로 보냄 + 울림 제거용 위치표시를 받음
+                val ec = EchoCanceller()
 
                 // 보내기는 따로: 연결이 느려 밀리면 오래된 소리부터 버림 (지연이 쌓이지 않게)
                 val q = java.util.concurrent.ArrayBlockingQueue<ByteArray>(4)
@@ -109,6 +105,10 @@ object Talk {
                         while (running) {
                             val f = q.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
                             out.write(f)
+                            // 실제로 보낸 것만 울림 제거의 기준으로 (카메라가 세는 번호와 맞음)
+                            val s = ShortArray(f.size)
+                            for (i in f.indices) s[i] = ALAW[f[i].toInt() and 0xff]
+                            ec.addRef(s, s.size)
                         }
                     } catch (_: Throwable) { }
                     running = false
@@ -118,8 +118,10 @@ object Talk {
                 // 카메라 소리 받기 → 바로 틀기
                 val t = track
                 rx = Thread {
-                    val a = ByteArray(FRAME)
-                    val pcm = ShortArray(FRAME)
+                    val din = java.io.DataInputStream(java.io.BufferedInputStream(input, 4096))
+                    val hdr = ByteArray(8)
+                    val a = ByteArray(4096)
+                    val pcm = ShortArray(4096)
                     var written = 0L
                     var dropped = 0L
                     var maxBacklog = 0L
@@ -127,32 +129,33 @@ object Talk {
                     val t0 = System.currentTimeMillis()
                     try {
                         while (running) {
-                            // 소리가 연결 안에 쌓였으면 (폰이 잠깐 멈췄다든지) 오래된 건 버려서 따라잡음
-                            val waiting = input.available()
-                            if (waiting > RATE * MAX_BACKLOG_MS / 1000) {
-                                val skip = (waiting - FRAME).toLong()
-                                dropped += input.skip(skip)
-                            }
-                            val n = input.read(a)
-                            if (n <= 0) break
+                            // 덩어리: 'E' 'C', 위치(int32 LE), 길이(uint16 LE), A-law
+                            din.readFully(hdr, 0, 2)
+                            if (hdr[0] != 'E'.code.toByte() || hdr[1] != 'C'.code.toByte()) continue   // 맞을 때까지 한 칸씩
+                            din.readFully(hdr, 2, 6)
+                            val idx = ((hdr[2].toInt() and 0xff) or ((hdr[3].toInt() and 0xff) shl 8) or
+                                ((hdr[4].toInt() and 0xff) shl 16) or (hdr[5].toInt() shl 24)).toLong()
+                            val n = (hdr[6].toInt() and 0xff) or ((hdr[7].toInt() and 0xff) shl 8)
+                            if (n <= 0 || n > a.size) continue
+                            din.readFully(a, 0, n)
                             bytesIn += n
+                            for (i in 0 until n) pcm[i] = ALAW[a[i].toInt() and 0xff]
+                            ec.process(if (idx >= 0) idx else -1L, pcm, n)     // 버리는 것도 거쳐야 배움이 이어짐
                             val backlog = written - (t.playbackHeadPosition.toLong() and 0xffffffffL)
                             if (backlog > maxBacklog) maxBacklog = backlog
-                            if (backlog > RATE * MAX_BACKLOG_MS / 1000) { dropped += n; continue }   // 밀렸으면 버려서 따라잡음
-                            val g = if (System.currentTimeMillis() < duckUntil) DUCK_GAIN else 1f
-                            for (i in 0 until n) pcm[i] = (ALAW[a[i].toInt() and 0xff] * g).toInt().toShort()
+                            // 밀렸으면 (폰이 잠깐 멈췄다든지) 버려서 따라잡음
+                            if (backlog > RATE * MAX_BACKLOG_MS / 1000 || din.available() > RATE * MAX_BACKLOG_MS / 1000) { dropped += n; continue }
                             t.write(pcm, 0, n)
                             written += n
                         }
                     } catch (_: Throwable) { }
                     val secs = (System.currentTimeMillis() - t0) / 1000.0
                     lastStats = String.format(java.util.Locale.US,
-                        "talk %.1f s via %s: camera audio in %.1f s, played %.1f s, dropped %.1f s, max phone backlog %d ms; my voice frames dropped %d",
+                        "talk %.1f s via %s: camera audio in %.1f s, played %.1f s, dropped %.1f s, max phone backlog %d ms; my voice frames dropped %d; %s",
                         secs, if (Remote.via) "tailscale" else "home", bytesIn / 8000.0, written / 8000.0, dropped / 8000.0,
-                        maxBacklog * 1000 / RATE, sentDropped)
+                        maxBacklog * 1000 / RATE, sentDropped, ec.stats())
                     running = false
                 }.apply { start() }
-
                 // 내 목소리 보내기 (말할 때만; 조용할 땐 0 을 보내 카메라 스피커 잡음을 막음)
                 val buf = ShortArray(FRAME)
                 var floor = 300.0
@@ -168,7 +171,6 @@ object Talk {
                     val now = System.currentTimeMillis()
                     if (rms > maxOf(600.0, floor * 3)) hangUntil = now + HANG_MS
                     speaking = now < hangUntil
-                    if (speaking) duckUntil = now + DUCK_TAIL_MS
                     val frame = ByteArray(n)
                     for (i in 0 until n) frame[i] = alaw(if (speaking) buf[i].toInt() else 0)
                     while (!q.offer(frame)) { q.poll(); sentDropped++ }
