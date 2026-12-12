@@ -317,31 +317,12 @@ class MainActivity : Activity() {
      * 조이스틱은 크기 고정. 영상 아래 공간이 모자라면 조종 영역을 위로 올려
      * 조이스틱이 영상 아래쪽에 걸치게 함 (이때 "카메라 방향 제어" 글자는 숨김)
      */
-    private var joyLabelH = 0
     private fun fitControls() {
+        // 조이스틱이 남는 자리에 맞춰 크기를 바꾸므로 따로 옮길 것 없음
         val c = findViewById<LinearLayout>(R.id.controls)
         val lp = c.layoutParams as LinearLayout.LayoutParams
-        if (isLandscape()) {
-            if (lp.topMargin != 0) { lp.topMargin = 0; c.layoutParams = lp }
-            return
-        }
-        if (c.height == 0) return
-        val label = findViewById<View>(R.id.joyLabel)
-        if (label.visibility == View.VISIBLE && label.height > 0) joyLabelH = label.height
-        fun full(id: Int): Int {
-            val v = findViewById<View>(id)
-            val m = v.layoutParams as ViewGroup.MarginLayoutParams
-            return v.layoutParams.height.coerceAtLeast(v.height) + m.topMargin + m.bottomMargin
-        }
-        val avail = c.height + lp.topMargin.coerceAtMost(0).let { -it }
-        val need = c.paddingTop + c.paddingBottom + full(R.id.joystick) + full(R.id.actRow1) + full(R.id.actRow2)
-        val showLabel = false
-        val margin = -(need - avail).coerceAtLeast(0)
-        val labelVis = if (showLabel) View.VISIBLE else View.GONE
-        if (label.visibility != labelVis) label.visibility = labelVis
-        if (lp.topMargin != margin) { lp.topMargin = margin; c.layoutParams = lp }
+        if (lp.topMargin != 0) { lp.topMargin = 0; c.layoutParams = lp }
     }
-
     private fun applySystemBars() {
         if (isLandscape()) hideSystemBars() else showSystemBars()
     }

@@ -148,7 +148,7 @@ class ZoomVideoFrame @JvmOverloads constructor(
         if (keepAspect) {
             val w = MeasureSpec.getSize(widthMeasureSpec)
             // 16:9 (+ 남는 자리), 단 화면 높이의 절반을 넘지 않게 (아래 버튼 자리 확보)
-            val h = minOf(w * 9 / 16 + extraHeight.coerceIn(0, maxExtra(w)), resources.displayMetrics.heightPixels / 2)
+            val h = minOf(w * 9 / 16 + extraHeight.coerceIn(0, maxExtra(w)), resources.displayMetrics.heightPixels * 42 / 100)
             setMeasuredDimension(w, h)
             // 영상은 16:9 그대로 높이에 맞춰 키움 → 틀보다 넓으면 가운데만 보임
             val cw = maxOf(w, h * 16 / 9)
