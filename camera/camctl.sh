@@ -13,6 +13,9 @@
 #                                               back home / record again but stay parked (someone
 #                                               opened the app: it offers a home button while parked)
 #   camctl.sh led off|on|orange|blue            status LED (kept in cam.conf, applied at boot)
+#   camctl.sh preset ID go|save|del | prename ID HEX | padd HEX
+#                                               named positions (presets file: id h v hexname;
+#                                               home and sleep always exist, home cannot be deleted)
 #   camctl.sh calibrated                        camidle.sh calls it once motord --calibrate has finished
 #   camctl.sh json                              status for cam.cgi
 CONF=/mnt/data/etc/cam.conf
@@ -26,11 +29,51 @@ VMIN=-15; VMAX=20
 # Never send motord anything but "pan|tilt forward|reverse N": an unknown word kills motord.
 
 home_h=0; home_v=0; sleep_h=0; sleep_v=20; idle_mode=none; idle_delay=120; led=orange; led_last=orange
+idle_pos=; idle_stop=
 [ -f "$CONF" ] && . "$CONF"
+# idle_pos (preset id or none) + idle_stop (pause recording) replace the old idle_mode
+if [ -z "$idle_pos" ]; then
+    case "$idle_mode" in
+        home) idle_pos=home; idle_stop=0 ;;
+        park) idle_pos=sleep; idle_stop=0 ;;
+        sleep) idle_pos=sleep; idle_stop=1 ;;
+        *) idle_pos=none; idle_stop=0 ;;
+    esac
+fi
+idle_stop=${idle_stop:-0}
+PRE=/mnt/data/etc/presets
+# names are kept as hex of the UTF-8 text (the app encodes and decodes), so nothing needs escaping
+if [ ! -f "$PRE" ]; then
+    printf 'home %s %s eab8b0ebb3b820ec9c84ecb998\nsleep %s %s eca088eca08420ec9c84ecb998\n' "$home_h" "$home_v" "$sleep_h" "$sleep_v" > "$PRE"
+fi
 
 save_conf() {
-    printf 'home_h=%s\nhome_v=%s\nsleep_h=%s\nsleep_v=%s\nidle_mode=%s\nidle_delay=%s\nled=%s\nled_last=%s\n' \
-        "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_delay" "$led" "$led_last" > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+    printf 'home_h=%s\nhome_v=%s\nsleep_h=%s\nsleep_v=%s\nidle_mode=%s\nidle_pos=%s\nidle_stop=%s\nidle_delay=%s\nled=%s\nled_last=%s\n' \
+        "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_pos" "$idle_stop" "$idle_delay" "$led" "$led_last" > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+}
+
+# PH PV of preset ID (empty if there is none)
+preset_pos() {
+    PH=; PV=
+    while read _i _h _v _n; do [ "$_i" = "$1" ] && { PH=$_h; PV=$_v; }; done < "$PRE"
+}
+
+# rewrite the presets file: preset_set ID H V HEX (H empty = delete; a new ID is appended)
+preset_set() {
+    found=0
+    while read _i _h _v _n; do
+        if [ "$_i" = "$1" ]; then
+            found=1; [ -n "$2" ] && echo "$_i $2 $3 $4"
+        else
+            echo "$_i $_h $_v $_n"
+        fi
+    done < "$PRE" > "$PRE.tmp"
+    [ $found -eq 0 ] && [ -n "$2" ] && echo "$1 $2 $3 $4" >> "$PRE.tmp"
+    mv "$PRE.tmp" "$PRE"
+    # keep cam.conf's home / sleep in step (wake, calibration and older apps use them)
+    preset_pos home; home_h=${PH:-$home_h}; home_v=${PV:-$home_v}
+    preset_pos sleep; sleep_h=${PH:-$sleep_h}; sleep_v=${PV:-$sleep_v}
+    save_conf
 }
 
 read_pos() { H=0; V=0; [ -f "$POS" ] && read H V < "$POS"; H=${H:-0}; V=${V:-0}; }
@@ -44,9 +87,7 @@ lock() {
         usleep 100000
     done
 }
-ununparked() { [ -f /tmp/cam_parked ] && rm -f /tmp/cam_parked; }
-
-lock() { rmdir /tmp/motor/lock 2>/dev/null; }
+unlock() { rmdir /tmp/motor/lock 2>/dev/null; }
 
 clamp() { v=$1; [ "$v" -lt "$2" ] && v=$2; [ "$v" -gt "$3" ] && v=$3; echo "$v"; }
 
@@ -114,27 +155,56 @@ case "$1" in
             esac
             unlock
         fi
-        exit 0 ;;    goto)
+        exit 0 ;;
+    goto)
         [ -f /tmp/motor/calibrating ] && exit 2
         unparked; lock; move_to "${2:-0}" "${3:-0}"; unlock ;;
     home)
         [ -f /tmp/motor/calibrating ] && exit 2
         unparked; lock; move_to "$home_h" "$home_v"; unlock ;;
-    savehome)
-        read_pos; home_h=$H; home_v=$V; save_conf ;;
-    savesleep)  # where to turn when going to sleep (default: the ceiling; the lens cannot turn into the body)
-        read_pos; sleep_h=$H; sleep_v=$V; save_conf ;;
+    savehome|savesleep)
+        read_pos; id=home; [ "$1" = savesleep ] && id=sleep
+        n=; while read i h v nm; do [ "$i" = $id ] && n=$nm; done < "$PRE"
+        preset_set $id "$H" "$V" "$n" ;;
+    preset)     # preset ID go|save|del
+        id=$2; case "$id" in ''|*[!a-z0-9]*) exit 1 ;; esac
+        preset_pos "$id"; [ -z "$PH" ] && exit 1
+        case "$3" in
+            go)
+                [ -f /tmp/motor/calibrating ] && exit 2
+                if [ "$id" = home ]; then unparked; else touch /tmp/cam_parked; fi
+                lock; move_to "$PH" "$PV"; unlock ;;
+            save)
+                n=; while read i h v nm; do [ "$i" = "$id" ] && n=$nm; done < "$PRE"
+                read_pos; preset_set "$id" "$H" "$V" "$n" ;;
+            del)
+                [ "$id" = home ] && exit 1
+                preset_set "$id" "" "" ""
+                [ "$idle_pos" = "$id" ] && { idle_pos=none; save_conf; } ;;
+            *) exit 1 ;;
+        esac ;;
+    prename)    # prename ID HEX
+        case "$2" in ''|*[!a-z0-9]*) exit 1 ;; esac
+        case "$3" in ''|*[!0-9a-f]*) exit 1 ;; esac
+        [ ${#3} -gt 120 ] && exit 1
+        preset_pos "$2"; [ -z "$PH" ] && exit 1
+        preset_set "$2" "$PH" "$PV" "$3" ;;
+    padd)       # padd HEX: the current position as a new preset
+        case "$2" in ''|*[!0-9a-f]*) exit 1 ;; esac
+        [ ${#2} -gt 120 ] && exit 1
+        [ $(wc -l < "$PRE") -ge 12 ] && exit 1
+        read_pos; id=p$(date +%s); preset_set "$id" "$H" "$V" "$2" ;;
     gosleeppos)
         [ -f /tmp/motor/calibrating ] && exit 2
         lock; move_to "$sleep_h" "$sleep_v"; unlock ;;
-    sleep)
-        touch /tmp/cam_sleep /tmp/cam_parked
+    sleep|park)   # [ID]: turn to preset ID (default: the sleep position); sleep also pauses recording
+        [ "$1" = sleep ] && touch /tmp/cam_sleep
+        id=${2:-sleep}
+        [ "$id" = home ] || touch /tmp/cam_parked
         [ -f /tmp/motor/calibrating ] && exit 0
-        lock; move_to "$sleep_h" "$sleep_v"; unlock ;;
-    park)
-        touch /tmp/cam_parked
-        [ -f /tmp/motor/calibrating ] && exit 0
-        lock; move_to "$sleep_h" "$sleep_v"; unlock ;;
+        [ "$id" = none ] && exit 0
+        preset_pos "$id"; [ -z "$PH" ] && { PH=$sleep_h; PV=$sleep_v; }
+        lock; move_to "$PH" "$PV"; unlock ;;
     resume)
         rm -f /tmp/cam_sleep ;;
     wake)
@@ -144,7 +214,7 @@ case "$1" in
     calibrated)
         pidof ptzd >/dev/null || echo "0 0" > "$POS"     # ptzd writes it itself
         rm -f /tmp/motor/calibrating
-        if [ -f /tmp/cam_sleep ]; then "$0" sleep; else "$0" home; fi ;;
+        if [ -f /tmp/cam_sleep ]; then "$0" sleep "$idle_pos"; else "$0" home; fi ;;
     led)
         # on = back to the last colour (the app's LED button turns it off and on)
         case "$2" in
@@ -156,8 +226,17 @@ case "$1" in
         save_conf; led_apply ;;
     ledapply)
         led_apply ;;
-    idle)   # idle MODE [DELAY]: none | home | park | sleep
+    idle)   # idle MODE [DELAY]: none | home | park | sleep  (older apps)
         case "$2" in none|home|park|sleep) idle_mode=$2 ;; *) exit 1 ;; esac
+        case "$2" in home) idle_pos=home; idle_stop=0 ;; park) idle_pos=sleep; idle_stop=0 ;;
+            sleep) idle_pos=sleep; idle_stop=1 ;; *) idle_pos=none; idle_stop=0 ;; esac
+        case "$3" in ''|*[!0-9]*) ;; *) idle_delay=$3 ;; esac
+        [ "$idle_delay" -lt 10 ] && idle_delay=10
+        save_conf ;;
+    idle2)  # idle2 POS STOP DELAY: POS a preset id or none, STOP 0|1
+        case "$2" in ''|*[!a-z0-9]*) exit 1 ;; esac
+        idle_pos=$2; idle_stop=0; [ "$3" = 1 ] && idle_stop=1
+        shift
         case "$3" in ''|*[!0-9]*) ;; *) idle_delay=$3 ;; esac
         [ "$idle_delay" -lt 10 ] && idle_delay=10
         save_conf ;;
@@ -167,8 +246,9 @@ case "$1" in
         pk=false; [ -f /tmp/cam_parked ] && pk=true
         ca=false; [ -f /tmp/motor/calibrating ] && ca=true
         vw=0; [ -f /tmp/viewers ] && read vw < /tmp/viewers
-        printf '{"h":%s,"v":%s,"home_h":%s,"home_v":%s,"sleep_h":%s,"sleep_v":%s,"idle":"%s","delay":%s,"led":"%s","sleep":%s,"parked":%s,"calibrating":%s,"viewers":%s}\n' \
-            "$H" "$V" "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_delay" "$led" "$sl" "$pk" "$ca" "${vw:-0}" ;;
+        pl=; while read id h v n; do pl="$pl${pl:+,}{\"id\":\"$id\",\"h\":$h,\"v\":$v,\"name\":\"$n\"}"; done < "$PRE"
+        printf '{"h":%s,"v":%s,"home_h":%s,"home_v":%s,"sleep_h":%s,"sleep_v":%s,"idle":"%s","idle_pos":"%s","idle_stop":%s,"delay":%s,"led":"%s","sleep":%s,"parked":%s,"calibrating":%s,"viewers":%s,"presets":[%s]}\n' \
+            "$H" "$V" "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_pos" "$idle_stop" "$idle_delay" "$led" "$sl" "$pk" "$ca" "${vw:-0}" "$pl" ;;
     *)
         echo "usage: $0 move|goto|home|savehome|sleep|wake|led|idle|json" >&2; exit 1 ;;
 esac

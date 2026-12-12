@@ -642,29 +642,18 @@ class MainActivity : Activity() {
     }
 
     private fun showPresetMenu() {
-        AlertDialog.Builder(this)
-            .setTitle("프리셋 위치")
-            .setItems(arrayOf(
-                "기본 위치로 이동",
-                "지금 위치를 기본 위치로 저장",
-                "절전 위치로 이동 (미리 보기)",
-                "지금 위치를 절전 위치로 저장",
-            )) { _, which ->
-                when (which) {
-                    0 -> { showHomeChip(false); toast("기본 위치로 돌아가는 중…"); camCall("home") { if (it == null) toast("카메라에 못 보냈어요") } }
-                    1 -> camCall("savehome") {
-                        toast(if (it != null) "지금 위치를 기본 위치로 저장했어요" else "카메라에 못 보냈어요")
-                    }
-                    2 -> { toast("절전 위치로 가는 중…"); camCall("gosleeppos") { if (it == null) toast("카메라에 못 보냈어요") } }
-                    else -> camCall("savesleep") {
-                        toast(if (it != null) "지금 위치를 절전 위치로 저장했어요 (절전할 때 여기로 돌아가요)" else "카메라에 못 보냈어요")
-                    }
-                }
+        PresetSheet(this, ::camCall, ::toast) { p ->
+            if (p.id == "home") showHomeChip(false)
+            toast("'${p.name}'(으)로 가는 중…")
+            camCall("pgo=${p.id}") { st ->
+                if (st == null) { toast("카메라에 못 보냈어요"); return@camCall }
+                // 예전 카메라 스크립트: 기본/절전만
+                if (st.optJSONArray("presets") == null)
+                    camCall(if (p.id == "home") "home" else "gosleeppos") { }
+                else showHomeChip(st.optBoolean("parked") && p.id != "home")
             }
-            .setNegativeButton("닫기", null)
-            .show()
+        }.show()
     }
-
     // ───────────────────────── 녹화 버튼 ─────────────────────────
 
     /** 화면이 켜져 있는 동안 5초마다 카메라 녹화 상태를 읽어 버튼에 표시 */
@@ -1027,16 +1016,17 @@ class MainActivity : Activity() {
             box.addView(g)
             return bs
         }
-        val idleModes = listOf(
-            "none" to "그대로 두기",
-            "home" to "기본 위치로 돌아가기",
-            "park" to "절전 위치로 돌리기 (녹화는 계속)",
-            "sleep" to "절전: 절전 위치로 돌리고 녹화 멈춤 (앱을 열면 녹화 다시 시작)",
-        )
-        val idleButtons = radios("화면을 안 볼 때 (홈어시스턴트는 '보는 중'으로 안 침)", idleModes)
-        val idleDelay = field("몇 분 지나면 (분)", "3", true)
+        // 화면을 안 볼 때: 몇 분 뒤 · 어느 프리셋으로 · 녹화 멈출지 (목록은 카메라에서 불러와 채움)
+        box.addView(TextView(this).apply { text = "화면을 안 볼 때 (홈어시스턴트는 '보는 중'으로 안 침)"; setPadding(0, pad, 0, 0) })
+        val idleDelay = field("몇 분 동안 아무도 안 보면 (분)", "3", true)
+        box.addView(TextView(this).apply { text = "이동할 위치"; setTextColor(0xFF8A97A8.toInt()) })
+        val idleGroup = RadioGroup(this)
+        box.addView(idleGroup)
+        var idleIds = listOf<String>()
+        var idleButtons = listOf<RadioButton>()
+        val idleStop = CheckBox(this).apply { text = "녹화도 멈추기 (앱을 열면 다시 시작)"; isEnabled = false; box.addView(this) }
         box.addView(TextView(this).apply {
-            text = "절전 위치에서 앱을 열면 영상 아래에 '기본 위치로 이동' 버튼이 떠요. 기본 위치와 절전 위치는 '프리셋 위치' 버튼에서 저장해요"
+            text = "기본 위치가 아닌 곳에 있을 때 앱을 열면 영상 아래에 '기본 위치로 이동' 버튼이 떠요. 위치는 '프리셋 위치' 버튼에서 만들고 이름을 바꿔요"
             setTextColor(0xFF8A97A8.toInt())
         })
         val ledModes = listOf("off" to "끔", "orange" to "주황", "blue" to "파랑")
@@ -1045,8 +1035,19 @@ class MainActivity : Activity() {
         camCall("") { st ->
             if (st == null) return@camCall
             camLoaded = st
-            (idleButtons + ledButtons).forEach { it.isEnabled = true }
-            idleButtons[idleModes.indexOfFirst { it.first == st.optString("idle") }.coerceAtLeast(0)].isChecked = true
+            ledButtons.forEach { it.isEnabled = true }
+            val ps = Presets.list(st)
+            idleIds = listOf("none") + ps.map { it.id }
+            idleButtons = (listOf("그대로 두기") + ps.map { it.name }).map { label ->
+                RadioButton(this).apply { text = label; id = View.generateViewId(); idleGroup.addView(this) }
+            }
+            // 예전 카메라 스크립트(idle_pos 없음)는 idle 모드에서 짐작
+            val pos = st.optString("idle_pos").ifBlank {
+                when (st.optString("idle")) { "home" -> "home"; "park", "sleep" -> "sleep"; else -> "none" }
+            }
+            idleButtons[idleIds.indexOf(pos).coerceAtLeast(0)].isChecked = true
+            idleStop.isEnabled = true
+            idleStop.isChecked = if (st.has("idle_stop")) st.optInt("idle_stop") == 1 else st.optString("idle") == "sleep"
             ledButtons[ledModes.indexOfFirst { it.first == st.optString("led") }.coerceAtLeast(0)].isChecked = true
             idleDelay.setText(((st.optInt("delay", 180) + 59) / 60).toString())
         }
@@ -1091,8 +1092,11 @@ class MainActivity : Activity() {
                     val q = mutableListOf<String>()
                     val idle = idleButtons.indexOfFirst { it.isChecked }
                     val delay = idleDelay.text.toString().toIntOrNull()?.coerceIn(1, 1440)?.times(60) ?: st.optInt("delay", 180)
-                    if (idle >= 0 && (idleModes[idle].first != st.optString("idle") || delay != st.optInt("delay")))
-                        q += "idle=${idleModes[idle].first}&delay=$delay"
+                    val stop = if (idleStop.isChecked) 1 else 0
+                    if (idle >= 0 && (idleIds[idle] != st.optString("idle_pos") || stop != st.optInt("idle_stop") || delay != st.optInt("delay"))) {
+                        q += if (st.has("idle_pos")) "ipos=${idleIds[idle]}&istop=$stop&delay=$delay"
+                        else "idle=${when { idleIds[idle] == "none" -> "none"; stop == 1 -> "sleep"; idleIds[idle] == "home" -> "home"; else -> "park" }}&delay=$delay"
+                    }
                     val led = ledButtons.indexOfFirst { it.isChecked }
                     if (led >= 0 && ledModes[led].first != st.optString("led")) q += "led=${ledModes[led].first}"
                     if (q.isNotEmpty()) camCall(q.joinToString("&")) {

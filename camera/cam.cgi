@@ -1,9 +1,10 @@
 #!/bin/sh
 # cam.cgi: position / home / sleep / LED / idle behaviour for the app. Always answers with the status JSON.
 #   ?home  ?savehome  ?savesleep  ?gosleeppos  ?goto=H,V  ?sleep  ?wake  ?led=off|on|orange|blue  ?idle=none|home|park|sleep&delay=SEC
+#   ?pgo=ID ?psave=ID ?pdel=ID ?pren=ID,HEXNAME ?padd=HEXNAME   ?ipos=ID|none&istop=0|1&delay=SEC
 CTL=/mnt/data/bin/camctl.sh
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
-IDLE=""; DELAY=""
+IDLE=""; DELAY=""; IPOS=""; ISTOP=0
 OLD_IFS="$IFS"; IFS='&'
 for kv in $QUERY_STRING; do
     key=${kv%%=*}; val=${kv#*=}
@@ -18,9 +19,17 @@ for kv in $QUERY_STRING; do
         wake)     $CTL wake ;;
         led)      $CTL led "$val" ;;
         idle)     IDLE=$val ;;
+        ipos)     IPOS=$val ;;
+        istop)    ISTOP=$val ;;
+        pgo)      $CTL preset "$val" go ;;
+        psave)    $CTL preset "$val" save ;;
+        pdel)     $CTL preset "$val" del ;;
+        pren)     $CTL prename "${val%%,*}" "${val#*,}" ;;
+        padd)     $CTL padd "$val" ;;
         delay)    DELAY=$val ;;
     esac
 done
 IFS="$OLD_IFS"
 [ -n "$IDLE" ] && $CTL idle "$IDLE" "$DELAY"
+[ -n "$IPOS" ] && $CTL idle2 "$IPOS" "$ISTOP" "$DELAY"
 $CTL json

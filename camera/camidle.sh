@@ -21,8 +21,11 @@ while :; do
         continue
     fi
     cal=0
-    idle_mode=none; idle_delay=120
+    idle_mode=none; idle_delay=120; idle_pos=; idle_stop=0
     [ -f /mnt/data/etc/cam.conf ] && . /mnt/data/etc/cam.conf
+    if [ -z "$idle_pos" ]; then
+        case "$idle_mode" in home) idle_pos=home ;; park) idle_pos=sleep ;; sleep) idle_pos=sleep; idle_stop=1 ;; *) idle_pos=none ;; esac
+    fi
     now=$(cut -d. -f1 /proc/uptime)
     vw=0; [ -f /tmp/viewers ] && read vw < /tmp/viewers
     if [ "${vw:-0}" -gt 0 ]; then
@@ -34,9 +37,9 @@ while :; do
     [ $acted -eq 1 ] && continue
     [ $((now - last_seen)) -lt "${idle_delay:-120}" ] && continue
     acted=1
-    case "$idle_mode" in
-        home)  $CTL home ;;
-        park)  $CTL park ;;
-        sleep) $CTL sleep ;;
-    esac
+    # go to the chosen preset (none = stay); idle_stop also pauses recording
+    if [ "$idle_stop" = 1 ]; then $CTL sleep "$idle_pos"
+    elif [ "$idle_pos" = home ]; then $CTL home
+    elif [ "$idle_pos" != none ]; then $CTL park "$idle_pos"
+    fi
 done
