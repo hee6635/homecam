@@ -1,6 +1,6 @@
 #!/bin/sh
 # cam.cgi: position / home / sleep / LED / idle behaviour for the app. Always answers with the status JSON.
-#   ?home  ?savehome  ?savesleep  ?gosleeppos  ?goto=H,V  ?sleep  ?wake  ?led=off|orange|blue  ?idle=none|home|sleep&delay=SEC
+#   ?home  ?savehome  ?savesleep  ?gosleeppos  ?goto=H,V  ?sleep  ?wake  ?led=off|on|orange|blue  ?idle=none|home|sleep&delay=SEC
 CTL=/mnt/data/bin/camctl.sh
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 IDLE=""; DELAY=""

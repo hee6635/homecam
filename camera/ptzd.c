@@ -11,7 +11,7 @@
  * Commands: one line written to /tmp/motor/event (same file as motord, read on close-after-write):
  *   pan|tilt forward|reverse N   counted move (camctl.sh goto/home); writes /tmp/motor/status
  *                                ("0") when done or when a newer command replaced it
- *   run left|right|up|down       joystick: run until "stop", until no "run" has come for RUN_KEEP_MS
+ *   run left|right|up|down|upleft|upright|downleft|downright   joystick: run until "stop", until no "run" has come for RUN_KEEP_MS
  *                                (lost release), or until the end of the range. At least
  *                                TAP_STEPS steps, so a short tap still moves a little.
  *   stop                         end a run
@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,13 +55,16 @@ typedef int (*fn1_t)(int);
 static fn0_t m_init, m_exit;
 static fn1_t h_dir, h_dist, h_start, v_dir, v_dist, v_start;
 static fn0_t h_pos, h_move, h_stop, v_pos, v_move, v_stop;
+static fn1_t v_setpos;
+static int (*spi_rd)(int reg, uint16_t *val);
+static int (*spi_wr)(int reg, int val);
 
 /* the newest command; the worker compares seq to notice a new one */
 enum { C_NONE, C_COUNT, C_RUN, C_STOP };
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
 static unsigned long seq;
-static int c_kind, c_axis, c_dir, c_n;          /* axis 0 pan / 1 tilt, dir 1 = H+/V+ */
+static int c_kind, c_dh, c_dv, c_n;             /* dh/dv: -1 0 1 (H+ = left, V+ = up) */
 static long long c_time;                         /* when the newest command came (ms) */
 
 static int H, V;
@@ -119,29 +123,58 @@ static void calibrate(void)
     write_pos();
 }
 
-/* ---- worker: drives the motor ------------------------------------------------------------ */
+/* ---- worker: drives the motors ----------------------------------------------------------- */
+/*
+ * Diagonal: both motors sit on one MS41909 driver chip and step on the same VDFZ pulse; each
+ * channel only moves while its register is switched on. The library's motor_X_start switches the
+ * other channel off on purpose, so for a diagonal the tilt channel is switched on here first
+ * (the same register bits motor_v_start writes), then motor_h_start and motor_h_move pulse both.
+ * The library's tilt count is not updated that way, so it is set afterwards.
+ */
+static int diag_libv;            /* library tilt count at the start of a diagonal */
 
-static int can_step(int axis, int dir)
+static int axis_ok(int d, int pos, int lo, int hi)
 {
-    if (axis == 0) return dir ? H < HMAX : H > HMIN;
-    return dir ? V < VMAX : V > VMIN;
+    return d > 0 ? pos < hi : d < 0 ? pos > lo : 0;
 }
 
-static void one_step(int axis, int dir)
+static int motors_start(int mh, int mv)
 {
-    if (axis == 0) { h_move(); H += dir ? 1 : -1; }
-    else           { v_move(); V += dir ? 1 : -1; }
+    if (mh && mv) {
+        uint16_t r = 0;
+        diag_libv = v_pos();
+        v_dir(mv > 0);
+        if (spi_rd(0x24, &r) != 0) return -1;
+        r = (r & 0xfd00) | 0x4ff;
+        spi_wr(0x24, r);
+        return h_start(mh > 0);
+    }
+    if (mh) return h_start(mh > 0);
+    return v_start(mv > 0);
+}
+
+static void motors_step(int mh, int mv)
+{
+    if (mh) h_move(); else v_move();
+    H += mh;
+    V += mv;
     write_pos();
 }
 
-static int start_motor(int axis, int dir)
+static void motors_stop(int mh, int mv, int steps)
 {
-    return axis == 0 ? h_start(dir) : v_start(dir);
-}
-
-static void stop_motor(int axis)
-{
-    if (axis == 0) h_stop(); else v_stop();
+    if (mh && mv) {
+        h_stop();
+        v_stop();
+        int lv = diag_libv + mv * steps;
+        if (lv < 0) lv = 0;
+        if (lv > 36) lv = 36;
+        v_setpos(lv);
+    } else if (mh) {
+        h_stop();
+    } else {
+        v_stop();
+    }
 }
 
 static void *worker(void *arg)
@@ -152,22 +185,23 @@ static void *worker(void *arg)
         pthread_mutex_lock(&mu);
         while (seq == done_seq) pthread_cond_wait(&cv, &mu);
         unsigned long my = seq;
-        int kind = c_kind, axis = c_axis, dir = c_dir, n = c_n;
+        int kind = c_kind, dh = c_dh, dv = c_dv, n = c_n;
         pthread_mutex_unlock(&mu);
         done_seq = my;
 
         if (kind == C_STOP || kind == C_NONE) continue;
 
         int counted = kind == C_COUNT;
-        int running = 0, steps = 0;
+        int mh = 0, mv = 0;               /* what the motors run right now (0 0 = stopped) */
+        int steps = 0, run_steps = 0;
         for (;;) {
             /* a newer command? */
             pthread_mutex_lock(&mu);
             int changed = seq != my;
-            int nk = c_kind, na = c_axis, nd = c_dir;
+            int nk = c_kind, ndh = c_dh, ndv = c_dv;
             long long last = c_time;
             if (changed) {
-                if (kind == C_RUN && nk == C_RUN && na == axis && nd == dir) {
+                if (kind == C_RUN && nk == C_RUN && ndh == dh && ndv == dv) {
                     my = seq;              /* same direction again: keep running, no break */
                     changed = 0;
                 } else if (kind == C_RUN && nk == C_STOP && steps < TAP_STEPS) {
@@ -181,15 +215,21 @@ static void *worker(void *arg)
             if (changed) break;
             if (kind == C_RUN && steps >= TAP_STEPS && now_ms() - last > RUN_KEEP_MS) break;
             if (kind == C_COUNT && steps >= n) break;
-            if (!can_step(axis, dir)) break;
-            if (!running) {
-                if (start_motor(axis, dir) != 0) break;
-                running = 1;
+            /* at the end of one axis a diagonal goes on along the other */
+            int eh = axis_ok(dh, H, HMIN, HMAX) ? dh : 0;
+            int ev = axis_ok(dv, V, VMIN, VMAX) ? dv : 0;
+            if (!eh && !ev) break;
+            if (eh != mh || ev != mv) {
+                if (mh || mv) motors_stop(mh, mv, run_steps);
+                mh = mv = 0;
+                if (motors_start(eh, ev) != 0) break;
+                mh = eh; mv = ev; run_steps = 0;
             }
-            one_step(axis, dir);
+            motors_step(mh, mv);
             steps++;
+            run_steps++;
         }
-        if (running) stop_motor(axis);
+        if (mh || mv) motors_stop(mh, mv, run_steps);
         done_seq = my;
         /* a counted move is over (done or replaced): release camctl.sh waiting on status */
         if (counted) write_status(0);
@@ -204,21 +244,23 @@ static void handle(char *line)
     char a[16] = "", b[16] = "";
     int n = 0;
     if (sscanf(line, "%15s %15s %d", a, b, &n) < 1) return;
-    int kind = C_NONE, axis = 0, dir = 0;
+    int kind = C_NONE, dh = 0, dv = 0;
     if (!strcmp(a, "pan") || !strcmp(a, "tilt")) {
-        axis = a[0] == 't';
-        if (!strcmp(b, "forward")) dir = 1;
-        else if (!strcmp(b, "reverse")) dir = 0;
+        int d;
+        if (!strcmp(b, "forward")) d = 1;
+        else if (!strcmp(b, "reverse")) d = -1;
         else return;
+        if (a[0] == 't') dv = d; else dh = d;
         if (n <= 0) { write_status(0); return; }
         if (n > 300) n = 300;
         kind = C_COUNT;
     } else if (!strcmp(a, "run")) {
-        if (!strcmp(b, "left"))       { axis = 0; dir = 1; }
-        else if (!strcmp(b, "right")) { axis = 0; dir = 0; }
-        else if (!strcmp(b, "up"))    { axis = 1; dir = 1; }
-        else if (!strcmp(b, "down"))  { axis = 1; dir = 0; }
-        else return;
+        /* left right up down upleft upright downleft downright */
+        if (strstr(b, "left")) dh = 1;           /* H+ = view turns left */
+        if (strstr(b, "right")) dh = -1;
+        if (!strncmp(b, "up", 2)) dv = 1;
+        if (!strncmp(b, "down", 4)) dv = -1;
+        if (!dh && !dv) return;
         kind = C_RUN;
     } else if (!strcmp(a, "stop")) {
         kind = C_STOP;
@@ -226,12 +268,11 @@ static void handle(char *line)
         return;
     }
     pthread_mutex_lock(&mu);
-    c_kind = kind; c_axis = axis; c_dir = dir; c_n = n; c_time = now_ms();
+    c_kind = kind; c_dh = dh; c_dv = dv; c_n = n; c_time = now_ms();
     seq++;
     pthread_cond_signal(&cv);
     pthread_mutex_unlock(&mu);
 }
-
 static void read_event(void)
 {
     char buf[128];
@@ -264,6 +305,9 @@ int main(int argc, char **argv)
     v_pos = (fn0_t)sym(lib, "motor_v_position_get");
     v_move = (fn0_t)sym(lib, "motor_v_move");
     v_stop = (fn0_t)sym(lib, "motor_v_stop");
+    v_setpos = (fn1_t)sym(lib, "motor_v_position_set");
+    spi_rd = (int (*)(int, uint16_t *))sym(lib, "spi_read");
+    spi_wr = (int (*)(int, int))sym(lib, "spi_write");
 
     mkdir(DIR_MOTOR, 0755);
     unlink(READY_FILE);

@@ -9,7 +9,7 @@
 #   camctl.sh move left|right|up|down|stop      joystick: run while held, stop on release
 #   camctl.sh goto H V | home | savehome | savesleep | gosleeppos
 #   camctl.sh sleep | wake                      park at the ceiling and pause recording / back home
-#   camctl.sh led off|orange|blue               status LED (kept in cam.conf, applied at boot)
+#   camctl.sh led off|on|orange|blue            status LED (kept in cam.conf, applied at boot)
 #   camctl.sh calibrated                        camidle.sh calls it once motord --calibrate has finished
 #   camctl.sh json                              status for cam.cgi
 CONF=/mnt/data/etc/cam.conf
@@ -22,12 +22,12 @@ HMIN=-54; HMAX=73
 VMIN=-15; VMAX=20
 # Never send motord anything but "pan|tilt forward|reverse N": an unknown word kills motord.
 
-home_h=0; home_v=0; sleep_h=0; sleep_v=20; idle_mode=none; idle_delay=120; led=orange
+home_h=0; home_v=0; sleep_h=0; sleep_v=20; idle_mode=none; idle_delay=120; led=orange; led_last=orange
 [ -f "$CONF" ] && . "$CONF"
 
 save_conf() {
-    printf 'home_h=%s\nhome_v=%s\nsleep_h=%s\nsleep_v=%s\nidle_mode=%s\nidle_delay=%s\nled=%s\n' \
-        "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_delay" "$led" > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+    printf 'home_h=%s\nhome_v=%s\nsleep_h=%s\nsleep_v=%s\nidle_mode=%s\nidle_delay=%s\nled=%s\nled_last=%s\n' \
+        "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_delay" "$led" "$led_last" > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
 }
 
 read_pos() { H=0; V=0; [ -f "$POS" ] && read H V < "$POS"; H=${H:-0}; V=${V:-0}; }
@@ -133,7 +133,14 @@ case "$1" in
         rm -f /tmp/motor/calibrating
         if [ -f /tmp/cam_sleep ]; then "$0" sleep; else "$0" home; fi ;;
     led)
-        case "$2" in off|orange|blue) led=$2; save_conf; led_apply ;; *) exit 1 ;; esac ;;
+        # on = back to the last colour (the app's LED button turns it off and on)
+        case "$2" in
+            off) led=off ;;
+            on) led=$led_last ;;
+            orange|blue) led=$2; led_last=$2 ;;
+            *) exit 1 ;;
+        esac
+        save_conf; led_apply ;;
     ledapply)
         led_apply ;;
     idle)   # idle MODE [DELAY]: none | home | sleep
