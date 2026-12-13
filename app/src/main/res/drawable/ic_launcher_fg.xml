@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 앱 아이콘: 집 + 카메라 렌즈 (108 격자, 가운데 66 안에) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 굴뚝 -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M66,30.5h5.5v12h-5.5z" />
+    <!-- 지붕 -->
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="4.6" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M28.5,49.5L54,29L79.5,49.5" />
+    <!-- 벽 -->
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="4.6" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M35,45V74a4,4 0,0 0,4 4H69a4,4 0,0 0,4 -4V45" />
+    <!-- 렌즈 -->
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="4.6"
+        android:pathData="M54,50a11.5,11.5 0,1 1,0 23a11.5,11.5 0,1 1,0 -23z" />
+    <path android:fillColor="#00000000" android:strokeColor="#8090A8" android:strokeWidth="1.8"
+        android:pathData="M54,54.5a7,7 0,1 1,0 14a7,7 0,1 1,0 -14z" />
+    <path android:fillColor="#FF4D7CFF" android:pathData="M51,55.3a2.6,2.6 0,1 1,0 5.2a2.6,2.6 0,1 1,0 -5.2z" />
+</vector>
