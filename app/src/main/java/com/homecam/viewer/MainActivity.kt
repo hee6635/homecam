@@ -748,13 +748,15 @@ class MainActivity : Activity() {
             .put("duration", minutes * 60)
             .toString()
             .toRequestBody("application/json".toMediaType())
+        prefs.haRecEndsAt = System.currentTimeMillis() + minutes * 60_000L
+        toast("홈어시스턴트 녹화 시작 (최대 ${minutes}분)")
+        // 밖에서는 HA 주소도 앱 안 Tailscale 중계로 (중계를 만드는 데 네트워크를 씀 → 백그라운드)
+        Thread {
         val req = Request.Builder()
-            .url("${prefs.haUrl}/api/services/camera/record")
+            .url("${Remote.haBase(prefs)}/api/services/camera/record")
             .header("Authorization", "Bearer ${prefs.haToken}")
             .post(body)
             .build()
-        prefs.haRecEndsAt = System.currentTimeMillis() + minutes * 60_000L
-        toast("홈어시스턴트 녹화 시작 (최대 ${minutes}분)")
         haHttp.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 // HA는 녹화가 시작될 때까지 답을 늦게 주기도 함: 시간 초과는 시작된 것으로 보고 카메라 상태로 확인
@@ -762,7 +764,7 @@ class MainActivity : Activity() {
                     ui.postDelayed({ fetchRecStatus() }, 4_000)
                 } else ui.post {
                     prefs.haRecEndsAt = 0
-                    toast("홈어시스턴트에 연결하지 못했어요 (${prefs.haUrl})")
+                    toast(if (Remote.via) "밖에서 홈어시스턴트에 닿지 못했어요 (Tailscale 확인)" else "홈어시스턴트에 연결하지 못했어요 (${prefs.haUrl})")
                 }
             }
             override fun onResponse(call: Call, response: Response) {
@@ -776,6 +778,7 @@ class MainActivity : Activity() {
                 }
             }
         })
+        }.start()
     }
 
     private fun toggleRecording() {
@@ -1000,7 +1003,7 @@ class MainActivity : Activity() {
             text = "홈어시스턴트 녹화 (⏺ 누르면 시작, 다시 누르면 멈춤 · 파일은 HA 미디어 → homecam)"
             setPadding(0, pad, 0, 0)
         })
-        val haUrl = field("홈어시스턴트 주소 (예: http://192.168.50.10:8123)", prefs.haUrl, false)
+        val haUrl = field("홈어시스턴트 주소 (집 주소, 예: http://192.168.50.243 · 밖에서는 Tailscale로 자동)", prefs.haUrl, false)
         val haToken = field("장기 액세스 토큰 (HA 프로필 → 보안 맨 아래에서 만들기)", prefs.haToken, false).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }

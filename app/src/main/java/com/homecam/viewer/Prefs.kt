@@ -78,7 +78,7 @@ class Prefs(context: Context) {
 
     /** 홈어시스턴트 주소, 예: http://192.168.50.10:8123 */
     var haUrl: String
-        get() = sp.getString("haUrl", "")!!
+        get() = sp.getString("haUrl", "")!!.ifEmpty { "http://192.168.50.243" }
         set(v) = sp.edit().putString("haUrl", v.trim().trimEnd('/')).apply()
 
     /** 홈어시스턴트 장기 액세스 토큰 (폰 안에만 저장) */

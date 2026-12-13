@@ -144,6 +144,7 @@ object Remote {
                 rtspPort = tsbridge.Tsbridge.forward("${prefs.host}:${prefs.rtspPort}").toInt()
                 httpPort = tsbridge.Tsbridge.forward("${prefs.host}:${prefs.ptzPort}").toInt()
                 talkPort = tsbridge.Tsbridge.forward("${prefs.host}:$TALK_PORT").toInt()
+                synchronized(this) { haTarget = ""; haPort = 0 }   // 새로 붙었으니 HA 중계도 다시
                 via = true
                 Route.REMOTE
             }
@@ -151,6 +152,26 @@ object Remote {
             via = false
             Route.OFFLINE
         }
+    }
+
+    /** HA 주소 (밖에서는 Tailscale 중계 포트). 중계는 처음 쓸 때 만들고 주소가 바뀌면 다시 만듦. 백그라운드에서 부를 것 */
+    private var haTarget = ""
+    private var haPort = 0
+    fun haBase(prefs: Prefs): String {
+        val url = prefs.haUrl
+        if (!via || url.isEmpty()) return url
+        val u = runCatching { java.net.URI(url) }.getOrNull() ?: return url
+        val host = u.host ?: return url
+        val port = if (u.port > 0) u.port else if (u.scheme == "https") 443 else 80
+        val target = "$host:$port"
+        synchronized(this) {
+            if (target != haTarget || haPort == 0) {
+                haPort = runCatching { tsbridge.Tsbridge.forward(target).toInt() }.getOrElse { 0 }
+                haTarget = if (haPort > 0) target else ""
+            }
+        }
+        if (haPort == 0) return url
+        return "${u.scheme}://127.0.0.1:$haPort"
     }
 
     /** Tailscale 로그인 페이지 주소 (이미 로그인돼 있으면 빈 문자열). 백그라운드에서 부를 것 */
