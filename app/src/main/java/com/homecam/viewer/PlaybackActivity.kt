@@ -37,10 +37,11 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-/** 카메라 SD카드에 녹화된 영상 목록 + 재생 */
+/** 녹화된 영상 목록 + 재생: 카메라 SD카드 + 홈어시스턴트(HA 미디어 → homecam) */
 class PlaybackActivity : Activity() {
 
-    private data class Rec(val day: String, val file: String, val size: Long) {
+    /** haId 가 있으면 홈어시스턴트 영상 (file 은 "HH-MM-SS.mp4" 꼴로 맞춰 둠) */
+    private data class Rec(val day: String, val file: String, val size: Long, val haId: String? = null) {
         val key get() = "$day/$file"
     }
 
@@ -206,35 +207,58 @@ class PlaybackActivity : Activity() {
 
     private var rows: List<Row> = emptyList()
 
+    private var haNote = ""
+
     private fun loadList() {
-        listInfo.text = "카메라에서 목록을 받는 중…"
-        http.newCall(Request.Builder().url(prefs.recUrl("list")).build()).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                ui.post { listInfo.text = "카메라에 연결하지 못했어요 (${prefs.host})" }
-            }
-            override fun onResponse(call: Call, response: Response) {
-                val list = response.use { r ->
-                    runCatching {
-                        val arr = JSONObject(r.body!!.string()).getJSONArray("files")
-                        (0 until arr.length()).map {
-                            val o = arr.getJSONObject(it)
-                            Rec(o.getString("d"), o.getString("f"), o.optLong("s"))
-                        }.sortedBy { it.key }
-                    }.getOrNull()
+        listInfo.text = "녹화 목록을 받는 중…"
+        Thread {
+            // 카메라 SD카드
+            val cam: List<Rec>? = runCatching {
+                http.newCall(Request.Builder().url(prefs.recUrl("list")).build()).execute().use { r ->
+                    val arr = JSONObject(r.body!!.string()).getJSONArray("files")
+                    (0 until arr.length()).map {
+                        val o = arr.getJSONObject(it)
+                        Rec(o.getString("d"), o.getString("f"), o.optLong("s"))
+                    }
                 }
-                ui.post { showList(list) }
+            }.getOrNull()
+            // 홈어시스턴트 (토큰이 있을 때만)
+            var note = ""
+            val ha: List<Rec> = if (prefs.haToken.isEmpty()) emptyList() else runCatching {
+                HaMedia.list(prefs).map { haRec(it) }
+            }.getOrElse { e ->
+                note = if (e is SecurityException) "홈어시스턴트 토큰이 맞지 않아요" else "홈어시스턴트 녹화 목록을 못 받았어요"
+                emptyList()
             }
-        })
+            ui.post {
+                haNote = note
+                if (cam == null && ha.isEmpty()) {
+                    listInfo.text = "카메라에 연결하지 못했어요 (${prefs.host})" + if (note.isNotEmpty()) "\n$note" else ""
+                } else showList(((cam ?: emptyList()) + ha).sortedBy { it.key })
+            }
+        }.start()
     }
 
+    /** HA 파일 이름 "20261213_130520.mp4" → 날짜 20261213, "13-05-20.mp4" */
+    private fun haRec(it: HaMedia.Item): Rec {
+        val m = Regex("""(\d{8})_(\d{2})(\d{2})(\d{2})""").find(it.title)
+        return if (m != null) {
+            val (d, hh, mm, ss) = m.destructured
+            Rec(d, "$hh-$mm-$ss.mp4", 0, it.id)
+        } else Rec("기타", it.title, 0, it.id)
+    }
     private fun showList(list: List<Rec>?) {
         if (list == null) { listInfo.text = "목록을 읽지 못했어요"; return }
         recs = list
+        if (haNote.isNotEmpty()) toast(haNote)
         if (list.isEmpty()) {
-            listInfo.text = "녹화된 영상이 없어요.\nSD카드(FAT32)를 꽂고 위쪽 ⏺ 버튼으로 녹화를 켜세요."
+            listInfo.text = "녹화된 영상이 없어요.\n실시간 화면의 ⏺ 수동 녹화로 녹화하세요 (SD카드 또는 홈어시스턴트)."
         } else {
             val total = list.sumOf { it.size } / 1024.0 / 1024.0 / 1024.0
-            listInfo.text = String.format(Locale.KOREA, "영상 %d개 · %.1f GB · 누르면 재생 (끝나면 다음 영상으로 이어서)", list.size, total)
+            val nHa = list.count { it.haId != null }
+            listInfo.text = (if (nHa == list.size) String.format(Locale.KOREA, "홈어시스턴트 영상 %d개", list.size)
+                else String.format(Locale.KOREA, "영상 %d개 · %.1f GB", list.size, total) + if (nHa > 0) " (홈어시스턴트 $nHa 개)" else "") +
+                " · 누르면 재생"
         }
         val out = ArrayList<Row>()
         var lastDay = ""
@@ -242,7 +266,8 @@ class PlaybackActivity : Activity() {
             val r = list[i]
             if (r.day != lastDay) { out += Row.Header(dayLabel(r.day)); lastDay = r.day }
             val mb = r.size / 1024.0 / 1024.0
-            out += Row.Item(i, String.format(Locale.KOREA, "%s    %.0f MB", timeLabelOf(r.file), mb))
+            out += Row.Item(i, if (r.haId != null) "${timeLabelOf(r.file)}    홈어시스턴트"
+                else String.format(Locale.KOREA, "%s    %.0f MB", timeLabelOf(r.file), mb))
         }
         rows = out
         listView.adapter = object : BaseAdapter() {
@@ -276,7 +301,7 @@ class PlaybackActivity : Activity() {
         }
     }
 
-    private fun dayLabel(day: String): String = runCatching {
+    private fun dayLabel(day: String): String = if (day == "기타") "기타" else runCatching {
         val d = SimpleDateFormat("yyyyMMdd", Locale.US).parse(day)!!
         SimpleDateFormat("M월 d일 (E)", Locale.KOREA).format(d)
     }.getOrDefault(day)
@@ -306,6 +331,18 @@ class PlaybackActivity : Activity() {
         seek.progress = 0
         btnPause.text = "⏸"
 
+        if (r.haId != null) {
+            Thread {
+                val u = runCatching { HaMedia.playUrl(prefs, r.haId) }.getOrNull()
+                ui.post {
+                    if (current != index || playScreen.visibility != View.VISIBLE) return@post
+                    if (u == null) toast("홈어시스턴트에서 이 영상을 못 가져왔어요") else startMedia(u)
+                }
+            }.start()
+        } else startMedia(prefs.recFileUrl(r.day, r.file))
+    }
+
+    private fun startMedia(url: String) {
         val vlc = LibVLC(this, arrayListOf("--aout=opensles"))
         val mp = MediaPlayer(vlc)
         mp.attachViews(videoLayout, null, false, false)
@@ -319,7 +356,6 @@ class PlaybackActivity : Activity() {
                 MediaPlayer.Event.Paused -> ui.post { btnPause.text = "▶" }
             }
         }
-        val url = prefs.recFileUrl(r.day, r.file)
         val media = Media(vlc, Uri.parse(url))
         media.setHWDecoderEnabled(true, false)
         media.addOption(":network-caching=1500")
