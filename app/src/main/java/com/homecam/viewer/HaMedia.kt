@@ -68,6 +68,21 @@ object HaMedia {
             .map { Item(it.getString("media_content_id"), it.optString("title")) }
     }
 
+    /** 영상 지우기 (HA 관리자 토큰이어야 함) */
+    fun remove(prefs: Prefs, id: String) {
+        val base = Remote.haBase(prefs)
+        call(prefs, base, JSONObject().put("type", "media_source/local_source/remove").put("media_content_id", id))
+    }
+
+    /** HA 디스크 (남은 GB, 전체 GB). HA OS 가 아니거나 권한이 없으면 null */
+    fun disk(prefs: Prefs): Pair<Double, Double>? = runCatching {
+        val base = Remote.haBase(prefs)
+        val r = call(prefs, base, JSONObject().put("type", "supervisor/api").put("endpoint", "/host/info").put("method", "get"))
+        val free = r.optDouble("disk_free", -1.0)
+        val total = r.optDouble("disk_total", -1.0)
+        if (free < 0 || total <= 0) null else free to total
+    }.getOrNull()
+
     /** 재생할 주소 (잠깐 쓰는 서명이 붙어 있음) */
     fun playUrl(prefs: Prefs, id: String): String {
         val base = Remote.haBase(prefs)
