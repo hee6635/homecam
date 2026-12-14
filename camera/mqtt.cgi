@@ -32,7 +32,7 @@ if [ "$REQUEST_METHOD" = POST ]; then
         { echo "host=$H"; echo "port=1883"; echo "user=$U"; echo "pass=$P"; } > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
         chmod 600 "$CONF"
         echo connecting > /tmp/mqtt_state
-        sleep 3                       # hamqtt notices the new file within a second
+        sleep 2                       # hamqtt notices the new file within a second
     fi
 fi
 

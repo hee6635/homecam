@@ -983,7 +983,7 @@ class MainActivity : Activity() {
         fun call(body: String?) {
             val rb = Request.Builder().url(prefs.mqttUrl())
             if (body != null) rb.post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
-            http.newCall(rb.build()).enqueue(object : Callback {
+            camHttp.newCall(rb.build()).enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) { ui.post { show(null) } }
                 override fun onResponse(call: Call, response: Response) {
                     val st = response.use { r -> runCatching { JSONObject(r.body!!.string()) }.getOrNull() }
