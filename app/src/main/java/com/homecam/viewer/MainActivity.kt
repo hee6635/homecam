@@ -95,9 +95,9 @@ class MainActivity : Activity() {
             prev?.uncaughtException(t, e)
         }
         setContentView(R.layout.activity_main)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         prefs = Prefs(this)
+        applyScreenKeep()
         Thread { Remote.reportCrash(applicationContext, prefs) }.start()
         videoLayout = findViewById(R.id.videoLayout)
         status = findViewById(R.id.status)
@@ -248,6 +248,12 @@ class MainActivity : Activity() {
         if (clock.visibility == View.VISIBLE) ui.post(clockTick)
         connect()
         ui.post(recPoll)
+    }
+
+    /** 절전 모드면 폰 설정대로 화면이 꺼지게 둠, 아니면 보는 동안 계속 켜 둠 */
+    private fun applyScreenKeep() {
+        if (prefs.powerSave) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     override fun onStop() {
@@ -1055,6 +1061,11 @@ class MainActivity : Activity() {
             isChecked = prefs.useUdp
             box.addView(this)
         }
+        val powerSave = CheckBox(this).apply {
+            text = "절전 모드 (폰 설정 시간이 지나면 화면이 꺼지고 영상도 멈춤)"
+            isChecked = prefs.powerSave
+            box.addView(this)
+        }
 
         // 밖에서 보기: 앱 안 Tailscale (폰마다 처음 한 번 로그인)
         box.addView(TextView(this).apply { text = "밖에서 보기 (Tailscale)"; setPadding(0, pad, 0, 0) })
@@ -1198,6 +1209,8 @@ class MainActivity : Activity() {
                 prefs.invertPan = invPan.isChecked
                 prefs.invertTilt = invTilt.isChecked
                 prefs.useUdp = udp.isChecked
+                prefs.powerSave = powerSave.isChecked
+                applyScreenKeep()
                 prefs.haUrl = haUrl.text.toString()
                 prefs.haToken = haToken.text.toString()
                 prefs.haEntity = haEntity.text.toString().ifBlank { "camera.360_kamera" }

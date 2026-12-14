@@ -56,6 +56,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("soundOn", true)
         set(v) = sp.edit().putBoolean("soundOn", v).apply()
 
+    /** 절전 모드: 실시간 화면에서도 폰 설정대로 화면이 꺼짐 (꺼지면 영상도 멈춤) */
+    var powerSave: Boolean
+        get() = sp.getBoolean("powerSave", false)
+        set(v) = sp.edit().putBoolean("powerSave", v).apply()
+
     /** 밖에서 보기(Tailscale)를 켠 적 있음 = 로그인함 */
     var remoteOn: Boolean
         get() = sp.getBoolean("remoteOn", false)
