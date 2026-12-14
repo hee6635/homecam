@@ -649,6 +649,7 @@ class PlaybackActivity : Activity() {
 
     private fun showDay() {
         dateText.text = if (day.isEmpty()) "녹화 없음" else "📅  ${dayLong(day)}  ▾"
+        dateText.isSingleLine = true
         val list = clips.filter { it.day == day }
         timeline.segs = list.filter { it.start >= 0 }.map { TimelineView.Seg(it.start, it.end, it.ha) }
         val c = cur
@@ -1190,8 +1191,11 @@ class PlaybackActivity : Activity() {
         SimpleDateFormat("M월 d일 (E)", Locale.KOREA).format(SimpleDateFormat("yyyyMMdd", Locale.US).parse(day)!!)
     }.getOrDefault(day)
 
+    /** 날짜 칸: 올해면 "12월 13일 (일)", 아니면 "2025. 12. 13 (토)" (한 줄에 들어가게) */
     private fun dayLong(day: String): String = if (day == "기타") "기타" else runCatching {
-        SimpleDateFormat("yyyy년 M월 d일 (E)", Locale.KOREA).format(SimpleDateFormat("yyyyMMdd", Locale.US).parse(day)!!)
+        val d = SimpleDateFormat("yyyyMMdd", Locale.US).parse(day)!!
+        val thisYear = day.take(4) == SimpleDateFormat("yyyy", Locale.US).format(Date())
+        SimpleDateFormat(if (thisYear) "M월 d일 (E)" else "yyyy. M. d (E)", Locale.KOREA).format(d)
     }.getOrDefault(day)
 
     @Suppress("DEPRECATION")

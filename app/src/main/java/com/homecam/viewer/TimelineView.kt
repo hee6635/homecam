@@ -169,7 +169,7 @@ class TimelineView(ctx: Context) : View(ctx) {
         // 녹화 구간
         for (s in segs) {
             val l = x(s.start.toDouble())
-            val r = maxOf(x(s.end.toDouble()), l + 3 * d)
+            val r = maxOf(x(s.end.toDouble()), l + 10 * d)       // 짧은 영상도 칸으로 보이게
             if (r < 0 || l > w) continue
             rect.set(l.coerceAtLeast(0f), bandTop, r.coerceAtMost(w), bandBot)
             c.drawRect(rect, if (s.ha) pHaFill else pSdFill)
