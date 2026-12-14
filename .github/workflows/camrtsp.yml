@@ -27,13 +27,15 @@ jobs:
             arm-linux-gnueabihf-strip ptzd &&
             arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -o talkd talkd.c -ldl -lpthread -lm &&
             arm-linux-gnueabihf-strip talkd &&
-            arm-linux-gnueabihf-objdump -T camrtsp libosdhook.so ptzd talkd | grep -o "GLIBC_[0-9.]*" | sort -uV > glibc.txt'
+            arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -o hamqtt hamqtt.c -lpthread &&
+            arm-linux-gnueabihf-strip hamqtt &&
+            arm-linux-gnueabihf-objdump -T camrtsp libosdhook.so ptzd talkd hamqtt | grep -o "GLIBC_[0-9.]*" | sort -uV > glibc.txt'
           cat camera/glibc.txt
           MAX=$(tail -n1 camera/glibc.txt | sed 's/GLIBC_//')
           echo "max glibc symbol: $MAX"
           [ "$(printf '%s\n2.25\n' "$MAX" | sort -V | tail -n1)" = "2.25" ]
-          ls -l camera/camrtsp camera/libosdhook.so camera/ptzd camera/talkd
-          md5sum camera/camrtsp camera/libosdhook.so camera/ptzd camera/talkd
+          ls -l camera/camrtsp camera/libosdhook.so camera/ptzd camera/talkd camera/hamqtt
+          md5sum camera/camrtsp camera/libosdhook.so camera/ptzd camera/talkd camera/hamqtt
 
       - uses: actions/upload-artifact@v4
         with:
@@ -43,3 +45,4 @@ jobs:
             camera/libosdhook.so
             camera/ptzd
             camera/talkd
+            camera/hamqtt
