@@ -15,15 +15,19 @@ import kotlin.math.abs
 import kotlin.math.floor
 
 /**
- * 하루(0~24시) 타임라인. 가운데 빨간 선이 지금 보는 시각이고, 손가락으로 끌어 시각을 옮김.
+ * 하루(0~24시) 타임라인. 가운데 선이 지금 보는 시각이고, 손가락으로 끌어 시각을 옮김.
  * 두 손가락으로 벌리고 오므리면 확대/축소 (10분 ~ 24시간).
- * 녹화 구간: 파랑 = SD카드, 초록 = 홈어시스턴트.
+ * 녹화 구간 = 옅은 칸 (초록 홈어시스턴트, 파랑 SD카드), 그 위에 움직임 막대(주황).
  */
 class TimelineView(ctx: Context) : View(ctx) {
 
     class Seg(val start: Int, val end: Int, val ha: Boolean)
 
     var segs: List<Seg> = emptyList()
+        set(v) { field = v; invalidate() }
+
+    /** 그날 움직임 (10초 칸 8640개), 없으면 null */
+    var motion: ByteArray? = null
         set(v) { field = v; invalidate() }
 
     /** 가운데 선의 시각 (그날 0시부터 초) */
@@ -35,6 +39,7 @@ class TimelineView(ctx: Context) : View(ctx) {
 
     var onMove: ((Double) -> Unit)? = null
     var onSeek: ((Double) -> Unit)? = null
+    var onRelease: (() -> Unit)? = null
 
     private val d = resources.displayMetrics.density
     private var pps = 0f                       // 1초에 몇 픽셀
@@ -43,15 +48,20 @@ class TimelineView(ctx: Context) : View(ctx) {
     private var flinging = false
     private var downTime = 0.0
 
-    private val pBand = Paint().apply { color = 0xFF1A2431.toInt() }
-    private val pSd = Paint().apply { color = 0xFF4D7CFF.toInt() }
-    private val pHa = Paint().apply { color = 0xFF2EB872.toInt() }
-    private val pTick = Paint().apply { color = 0xFF3A4757.toInt(); strokeWidth = d }
-    private val pMajor = Paint().apply { color = 0xFF6B7A8E.toInt(); strokeWidth = d }
+    private val pBand = Paint().apply { color = 0xFF141E2B.toInt() }
+    private val pBandLine = Paint().apply { color = 0xFF1F2B3A.toInt(); strokeWidth = d }
+    private val pSdFill = Paint().apply { color = 0x334D7CFF }
+    private val pHaFill = Paint().apply { color = 0x382EB872 }
+    private val pSdEdge = Paint().apply { color = 0xFF4D7CFF.toInt() }
+    private val pHaEdge = Paint().apply { color = 0xFF2EB872.toInt() }
+    private val pMotion = Paint().apply { color = 0xFFFF9F1C.toInt() }
+    private val pTick = Paint().apply { color = 0xFF2C3949.toInt(); strokeWidth = d }
+    private val pMajor = Paint().apply { color = 0xFF4A586B.toInt(); strokeWidth = d }
     private val pText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF8A97A8.toInt(); textSize = 11 * resources.displayMetrics.scaledDensity; textAlign = Paint.Align.CENTER
     }
-    private val pNow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFF4D4D.toInt(); strokeWidth = 2 * d }
+    private val pNow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF22D3EE.toInt(); strokeWidth = 2 * d }
+    private val pGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x5522D3EE; strokeWidth = 6 * d }
     private val rect = RectF()
     private val knob = Path()
 
@@ -79,7 +89,7 @@ class TimelineView(ctx: Context) : View(ctx) {
     private fun maxPps() = width / 600f
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        pps = if (pps == 0f || ow == 0) w / (3 * 3600f) else (pps * w / ow)
+        pps = if (pps == 0f || ow == 0) w / (2.5f * 3600f) else (pps * w / ow)
         pps = pps.coerceIn(minPps(), maxPps())
     }
 
@@ -120,9 +130,14 @@ class TimelineView(ctx: Context) : View(ctx) {
         gesture.onTouchEvent(e)
         if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
             touching = false
-            if (!flinging && abs(time - downTime) >= 1) onSeek?.invoke(time)
+            if (!flinging) finishMove()
         }
         return true
+    }
+
+    private fun finishMove() {
+        onRelease?.invoke()
+        if (abs(time - downTime) >= 1) onSeek?.invoke(time)
     }
 
     override fun onDraw(c: Canvas) {
@@ -133,7 +148,7 @@ class TimelineView(ctx: Context) : View(ctx) {
                 postInvalidateOnAnimation()
             } else {
                 flinging = false
-                if (abs(time - downTime) >= 1) onSeek?.invoke(time)
+                finishMove()
             }
         }
         val w = width.toFloat()
@@ -141,19 +156,45 @@ class TimelineView(ctx: Context) : View(ctx) {
         if (pps <= 0f) return
         val cx = w / 2
         fun x(sec: Double) = cx + ((sec - time) * pps).toFloat()
+        fun tAt(px: Float) = time + (px - cx) / pps
 
-        val bandTop = 30 * d
-        val bandBot = h - 6 * d
+        val bandTop = 24 * d
+        val bandBot = h - 2 * d
+        val bandH = bandBot - bandTop
         // 하루 범위
         rect.set(x(0.0).coerceAtLeast(0f), bandTop, x(DAY).coerceAtMost(w), bandBot)
-        c.drawRoundRect(rect, 4 * d, 4 * d, pBand)
+        c.drawRect(rect, pBand)
+        c.drawLine(rect.left, bandTop, rect.right, bandTop, pBandLine)
+        c.drawLine(rect.left, bandBot, rect.right, bandBot, pBandLine)
         // 녹화 구간
         for (s in segs) {
             val l = x(s.start.toDouble())
-            val r = maxOf(x(s.end.toDouble()), l + 2 * d)
+            val r = maxOf(x(s.end.toDouble()), l + 3 * d)
             if (r < 0 || l > w) continue
-            rect.set(l.coerceAtLeast(0f), bandTop + 4 * d, r.coerceAtMost(w), bandBot - 4 * d)
-            c.drawRect(rect, if (s.ha) pHa else pSd)
+            rect.set(l.coerceAtLeast(0f), bandTop, r.coerceAtMost(w), bandBot)
+            c.drawRect(rect, if (s.ha) pHaFill else pSdFill)
+            val edge = if (s.ha) pHaEdge else pSdEdge
+            if (l >= 0) c.drawRect(l, bandTop, l + 2 * d, bandBot, edge)
+            if (r <= w) c.drawRect(r - 2 * d, bandTop, r, bandBot, edge)
+        }
+        // 움직임 막대 (한 막대에 들어가는 10초 칸들 중 가장 큰 값)
+        motion?.let { m ->
+            val binPx = Motion.BIN_SEC * pps
+            val colW = maxOf(binPx, 3 * d)
+            val gap = if (colW >= 3 * d) d else 0f
+            val colSec = (colW / pps).toDouble()
+            var t0 = floor(tAt(0f) / colSec) * colSec        // 칸을 시각에 맞춰 두면 끌 때 막대가 흔들리지 않음
+            while (true) {
+                val px = x(t0)
+                if (px > w) break
+                val b0 = floor(t0 / Motion.BIN_SEC).toInt()
+                val b1 = (Math.ceil((t0 + colSec) / Motion.BIN_SEC).toInt() - 1).coerceAtLeast(b0)
+                var v = 0
+                for (b in maxOf(b0, 0)..minOf(b1, m.size - 1)) v = maxOf(v, m[b].toInt() and 0xFF)
+                val lv = ((v - 45).coerceAtLeast(0) / 160f).coerceAtMost(1f)
+                if (lv > 0.02f) c.drawRect(px + gap / 2, bandBot - lv * (bandH - 4 * d), px + colW - gap / 2, bandBot, pMotion)
+                t0 += colSec
+            }
         }
         // 눈금
         val step = STEPS.firstOrNull { it * pps >= 64 * d } ?: STEPS.last()
@@ -164,18 +205,19 @@ class TimelineView(ctx: Context) : View(ctx) {
             if (t >= 0 && t <= DAY) {
                 val xx = x(t)
                 val major = (t.toLong() % step) == 0L
-                c.drawLine(xx, bandTop - (if (major) 10 else 5) * d, xx, bandTop - 1 * d, if (major) pMajor else pTick)
+                c.drawLine(xx, bandTop, xx, bandTop + (if (major) 7 else 4) * d, if (major) pMajor else pTick)
                 if (major) {
                     val sec = t.toLong()
-                    c.drawText(String.format(Locale.US, "%02d:%02d", sec / 3600, sec / 60 % 60), xx, 14 * d, pText)
+                    c.drawText(String.format(Locale.US, "%02d:%02d", sec / 3600, sec / 60 % 60), xx, 15 * d, pText)
                 }
             }
             t += minor
         }
         // 가운데 선
-        c.drawLine(cx, 18 * d, cx, h, pNow)
+        c.drawLine(cx, 20 * d, cx, h, pGlow)
+        c.drawLine(cx, 20 * d, cx, h, pNow)
         knob.reset()
-        knob.moveTo(cx - 5 * d, 16 * d); knob.lineTo(cx + 5 * d, 16 * d); knob.lineTo(cx, 23 * d); knob.close()
+        knob.moveTo(cx - 6 * d, 17 * d); knob.lineTo(cx + 6 * d, 17 * d); knob.lineTo(cx, 25 * d); knob.close()
         c.drawPath(knob, pNow)
     }
 

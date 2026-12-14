@@ -34,6 +34,11 @@
             android:exported="false"
             android:screenOrientation="fullSensor" />
 
+        <activity
+            android:name=".MotionActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
         <receiver
             android:name=".InstallReceiver"
             android:exported="false" />

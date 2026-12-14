@@ -2,9 +2,12 @@ package com.homecam.viewer
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -13,18 +16,20 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.Gravity
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
-import android.widget.ImageButton
+import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
+import android.widget.PopupMenu
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -42,22 +47,26 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * 녹화 영상: CCTV 앱처럼 위에는 영상, 아래에는 날짜 → 하루 타임라인 → 남은 용량 → 영상 목록(삭제).
- * 카메라 SD카드 영상과 홈어시스턴트(HA 미디어 → homecam) 영상을 한 타임라인에 같이 보여줌.
+ * 녹화 재생: 위에 영상, 아래에 날짜 → 재생 버튼 → 시각과 움직임 이동 → 타임라인(녹화 칸 + 움직임 막대)
+ * → 종류 칩 → 영상 카드(썸네일). 카메라 SD카드 영상과 홈어시스턴트(HA 미디어 → homecam) 영상을 함께 보여줌.
+ * HA 움직임 녹화 파일은 이름 끝이 _m (카메라 움직임 감지 → HA 자동화가 녹화).
  */
 class PlaybackActivity : Activity() {
 
     /** 영상 하나. start = 그날 0시부터 초 (시각을 모르면 -1), dur = 길이(초) */
     private class Clip(
         val day: String, val file: String, val size: Long, val haId: String?,
-        val start: Int, var dur: Int, var durKnown: Boolean, val busy: Boolean,
+        val start: Int, var dur: Int, var durKnown: Boolean, val busy: Boolean, val autoRec: Boolean,
     ) {
         val key = "$day/$file/" + (if (haId != null) "ha" else "sd")
         val ha get() = haId != null
         val end get() = start + dur
+        var motion = autoRec          // 움직임 녹화이거나 움직임 기록과 겹침
+        val manual get() = ha && !autoRec
     }
 
     private lateinit var prefs: Prefs
+    private lateinit var thumbs: Thumbs
     private val ui = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
@@ -70,34 +79,57 @@ class PlaybackActivity : Activity() {
     private var day = ""                                  // 지금 고른 날
     private var cur: Clip? = null                         // 재생 중인 영상
     private var loadedOnce = false
+    private var haUrls: Map<String, String> = emptyMap()
+    private val motionDays = HashMap<String, ByteArray?>()
+    private val eventDays = HashMap<String, List<Motion.Event>>()
+    private var filter = "all"
+    private var selecting = false
+    private val selected = HashSet<String>()
+    private var storageText = ""
 
     // 화면
+    private lateinit var frame: FrameLayout
     private lateinit var root: LinearLayout
     private lateinit var topBar: LinearLayout
+    private lateinit var btnSelect: TextView
     private lateinit var videoBox: FrameLayout
     private lateinit var videoLayout: VLCVideoLayout
-    private lateinit var videoTime: TextView
+    private lateinit var badge: TextView
+    private lateinit var motionTag: TextView
+    private lateinit var vpill: LinearLayout
+    private lateinit var btnSound: TextView
     private lateinit var videoMsg: TextView
     private lateinit var fsBar: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var body: LinearLayout
+    private lateinit var panel: LinearLayout
+    private lateinit var dateText: TextView
     private lateinit var controls: LinearLayout
-    private lateinit var btnPlay: ImageButton
+    private lateinit var btnPlay: ImageView
     private lateinit var btnSpeed: TextView
-    private lateinit var btnFull: ImageButton
-    private lateinit var dayStrip: LinearLayout
-    private lateinit var dayScroll: HorizontalScrollView
+    private lateinit var btnAb: TextView
     private lateinit var timeBox: LinearLayout
     private lateinit var bigTime: TextView
     private lateinit var timeline: TimelineView
-    private lateinit var storage: LinearLayout
-    private lateinit var listHead: TextView
+    private lateinit var chips: LinearLayout
+    private lateinit var secTitle: TextView
+    private lateinit var secInfo: TextView
     private lateinit var listBox: LinearLayout
+    private lateinit var nav: LinearLayout
+    private lateinit var selBar: LinearLayout
+    private lateinit var selCount: TextView
+    private lateinit var preview: PopupWindow
+    private lateinit var previewImg: ImageView
+    private lateinit var previewText: TextView
 
     private var libVlc: LibVLC? = null
     private var player: MediaPlayer? = null
     private var rate = 1f
     private var full = false
+    private var soundOn = true
+    private var abState = 0
+    private var abA = 0L
+    private var abB = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -105,6 +137,7 @@ class PlaybackActivity : Activity() {
         window.statusBarColor = BG
         window.navigationBarColor = BG
         prefs = Prefs(this)
+        thumbs = Thumbs(this)
         buildViews()
         applyOrientation(resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
         loadList()
@@ -112,7 +145,13 @@ class PlaybackActivity : Activity() {
 
     override fun onStop() {
         stopPlayer()
+        if (::preview.isInitialized) preview.dismiss()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        thumbs.close()
+        super.onDestroy()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -122,23 +161,23 @@ class PlaybackActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (full) {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            applyOrientation(false)
-        } else {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
+        when {
+            full -> { requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT; applyOrientation(false) }
+            selecting -> setSelecting(false)
+            else -> {
+                @Suppress("DEPRECATION")
+                super.onBackPressed()
+            }
         }
     }
 
     // ───────────────────────── 화면 만들기 ─────────────────────────
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun dpf(v: Int) = v * resources.displayMetrics.density
 
     private fun round(color: Int, r: Int, stroke: Int = 0) = GradientDrawable().apply {
         setColor(color)
-        cornerRadius = dpf(r)
+        cornerRadius = dp(r).toFloat()
         if (stroke != 0) setStroke(dp(1), stroke)
     }
 
@@ -149,163 +188,255 @@ class PlaybackActivity : Activity() {
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
 
-    private fun iconBtn(res: Int, sizeDp: Int, bg: Int = 0, onClick: () -> Unit) = ImageButton(this).apply {
-        setImageResource(res)
-        imageTintList = ColorStateList.valueOf(Color.WHITE)
-        scaleType = ImageView.ScaleType.CENTER_INSIDE
-        setPadding(dp(sizeDp / 5), dp(sizeDp / 5), dp(sizeDp / 5), dp(sizeDp / 5))
-        if (bg != 0) background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(bg) }
-        else {
-            val tv = android.util.TypedValue()
-            theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)
-            setBackgroundResource(tv.resourceId)
-        }
+    /** 테두리 있는 알약 버튼 */
+    private fun pill(s: String, bold: Boolean = false, onClick: () -> Unit) = text(s, 13f, 0xFFD5DCE6.toInt(), bold).apply {
+        gravity = Gravity.CENTER
+        background = round(PANEL, 16, LINE2)
+        setPadding(dp(11), 0, dp(11), 0)
         setOnClickListener { onClick() }
     }
 
-    private fun textBtn(s: String, onClick: () -> Unit) = TextView(this).apply {
-        text = s
-        textSize = 14f
-        setTextColor(Color.WHITE)
-        gravity = Gravity.CENTER
-        background = round(PANEL2, 20)
-        setPadding(dp(14), 0, dp(14), 0)
+    private fun setPillOn(v: TextView, on: Boolean) {
+        v.background = if (on) round(ACCENT, 16) else round(PANEL, 16, LINE2)
+        v.setTextColor(if (on) Color.WHITE else 0xFFD5DCE6.toInt())
+    }
+
+    private fun icon(res: Int, size: Int, tint: Int = Color.WHITE, onClick: () -> Unit) = ImageView(this).apply {
+        setImageResource(res)
+        imageTintList = ColorStateList.valueOf(tint)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        val p = dp(size / 4)
+        setPadding(p, p, p, p)
+        val tv = android.util.TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)
+        setBackgroundResource(tv.resourceId)
         setOnClickListener { onClick() }
     }
+
+    private fun wrap() = ViewGroup.LayoutParams.WRAP_CONTENT
+    private fun match() = ViewGroup.LayoutParams.MATCH_PARENT
 
     private fun buildViews() {
-        root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BG)
-        }
+        frame = FrameLayout(this).apply { setBackgroundColor(BG) }
+        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        frame.addView(root)
 
-        // 위쪽 줄: ← 녹화 영상            ⟳
-        topBar = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(6), dp(8), dp(6))
-        }
-        topBar.addView(iconBtn(R.drawable.ic_back, 44) { finish() }, LinearLayout.LayoutParams(dp(44), dp(44)))
-        topBar.addView(text("녹화 영상", 19f, bold = true).apply { setPadding(dp(4), 0, 0, 0) },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        topBar.addView(textBtn("새로고침") { loadList() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)))
+        // ── 위쪽 줄: ‹ 우리집 거실 / 녹화 재생            선택  ⚙
+        topBar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(2), dp(6), dp(8), dp(6)) }
+        topBar.addView(icon(R.drawable.ic_back, 44) { finish() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        val tc = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(2), 0, 0, 0) }
+        tc.addView(text(prefs.camName, 17f, bold = true))
+        tc.addView(text("녹화 재생", 12f, SUB))
+        topBar.addView(tc, LinearLayout.LayoutParams(0, wrap(), 1f))
+        btnSelect = pill("선택") { setSelecting(!selecting) }
+        topBar.addView(btnSelect, LinearLayout.LayoutParams(wrap(), dp(32)))
+        topBar.addView(icon(R.drawable.ic_settings, 44, 0xFFCFD6E0.toInt()) {
+            startActivity(Intent(this, MotionActivity::class.java))
+        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(4) })
         root.addView(topBar)
 
-        // 영상
+        // ── 영상
         videoBox = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         videoLayout = VLCVideoLayout(this)
         videoBox.addView(videoLayout)
         videoBox.addView(View(this).apply {
             setOnClickListener {
                 if (full) fsBar.visibility = if (fsBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-                else togglePause()
+                else vpill.visibility = if (vpill.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
         })
-        videoTime = text("", 13f).apply {
-            background = round(0x99000000.toInt(), 6)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
+        badge = text("●  녹화 재생 · FHD", 11f).apply {
+            background = round(0x99000000.toInt(), 6, 0x30FFFFFF)
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+            val s = android.text.SpannableString(text)
+            s.setSpan(android.text.style.ForegroundColorSpan(0xFFFF4D4D.toInt()), 0, 1, 0)
+            text = s
+        }
+        videoBox.addView(badge, FrameLayout.LayoutParams(wrap(), wrap(), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(10), dp(10), 0) })
+        motionTag = text("움직임", 11f, 0xFF1A1206.toInt(), true).apply {
+            background = round(0xE6FF9F1C.toInt(), 5)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
             visibility = View.GONE
         }
-        videoBox.addView(videoTime, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.START).apply { setMargins(dp(10), dp(10), 0, 0) })
+        videoBox.addView(motionTag, FrameLayout.LayoutParams(wrap(), wrap(), Gravity.TOP or Gravity.START).apply { setMargins(dp(10), dp(34), 0, 0) })
         videoMsg = text("녹화 목록을 받는 중…", 14f, 0xFFB8C2D0.toInt()).apply { gravity = Gravity.CENTER }
-        videoBox.addView(videoMsg, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        // 전체 화면일 때 아래쪽에 겹쳐 보이는 칸 (타임라인 + 버튼을 이리로 옮김)
+        videoBox.addView(videoMsg, FrameLayout.LayoutParams(wrap(), wrap(), Gravity.CENTER))
+        // 영상 위 알약: 소리 · 스냅샷 · 전체화면
+        vpill = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(0xB80A1018.toInt(), 20, 0x24FFFFFF)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+        }
+        fun vItem(res: Int, label: String, onClick: () -> Unit) = text("  $label", 12f, 0xFFE5EBF2.toInt()).apply {
+            setCompoundDrawablesRelative(getDrawable(res)?.apply { setBounds(0, 0, dp(16), dp(16)) }, null, null, null)
+            compoundDrawableTintList = ColorStateList.valueOf(0xFFE5EBF2.toInt())
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setOnClickListener { onClick() }
+        }
+        btnSound = vItem(R.drawable.ic_volume_up, "소리") { toggleSound() }
+        vpill.addView(btnSound)
+        vpill.addView(vItem(R.drawable.ic_photo, "스냅샷") { snapshot() })
+        vpill.addView(vItem(R.drawable.ic_fullscreen, "전체화면") { toggleFull() })
+        videoBox.addView(vpill, FrameLayout.LayoutParams(wrap(), dp(34), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(10) })
+        // 전체 화면일 때 아래쪽에 겹쳐 보이는 칸 (재생 버튼 + 타임라인을 이리로 옮김)
         fsBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_bottom_fade)
-            setPadding(dp(16), dp(24), dp(16), dp(8))
+            setPadding(dp(16), dp(24), dp(16), dp(6))
             visibility = View.GONE
         }
-        videoBox.addView(fsBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
-        root.addView(videoBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)))
+        videoBox.addView(fsBar, FrameLayout.LayoutParams(match(), wrap(), Gravity.BOTTOM))
+        root.addView(videoBox, LinearLayout.LayoutParams(match(), dp(220)))
 
-        // 재생 버튼 줄: 배속   -10초  ▶  +10초   전체화면
-        controls = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(4))
-        }
-        btnSpeed = textBtn("1x") { cycleSpeed() }
-        controls.addView(btnSpeed, LinearLayout.LayoutParams(dp(56), dp(34)))
-        controls.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        controls.addView(textBtn("−10초") { skip(-10_000) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)))
-        btnPlay = iconBtn(R.drawable.ic_play, 52, ACCENT) { togglePause() }
-        controls.addView(btnPlay, LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginStart = dp(14); marginEnd = dp(14) })
-        controls.addView(textBtn("+10초") { skip(10_000) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)))
-        controls.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        btnFull = iconBtn(R.drawable.ic_fullscreen, 40) { toggleFull() }
-        controls.addView(btnFull, LinearLayout.LayoutParams(dp(56), dp(40)))
-
-        // 시각 + 타임라인
-        timeBox = LinearLayout(this).apply {
+        // ── 날짜 + 재생 버튼
+        panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(6), 0, 0)
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xFF131C28.toInt(), BG))
+            setPadding(dp(14), dp(12), dp(14), 0)
         }
-        val timeRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(12), 0) }
-        bigTime = text("--:--:--", 20f, bold = true).apply { typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
-        timeRow.addView(bigTime, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        timeRow.addView(textBtn("−") { timeline.zoom(0.5f) }, LinearLayout.LayoutParams(dp(40), dp(30)))
-        timeRow.addView(textBtn("+") { timeline.zoom(2f) }, LinearLayout.LayoutParams(dp(40), dp(30)).apply { marginStart = dp(6) })
-        timeBox.addView(timeRow)
+        val date = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(0xFF121B27.toInt(), 18, LINE2)
+            setPadding(dp(4), 0, dp(4), 0)
+        }
+        date.addView(text("‹", 20f, SUB).apply { gravity = Gravity.CENTER; setOnClickListener { stepDay(-1) } }, LinearLayout.LayoutParams(dp(40), match()))
+        dateText = text("", 14f, bold = true).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { showCalendar() }
+        }
+        date.addView(dateText, LinearLayout.LayoutParams(0, match(), 1f))
+        date.addView(text("›", 20f, SUB).apply { gravity = Gravity.CENTER; setOnClickListener { stepDay(1) } }, LinearLayout.LayoutParams(dp(40), match()))
+        panel.addView(date, LinearLayout.LayoutParams(dp(270), dp(38)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+
+        controls = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, dp(12)) }
+        btnSpeed = pill("1.0x") { cycleSpeed() }
+        controls.addView(btnSpeed, LinearLayout.LayoutParams(wrap(), dp(32)))
+        controls.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        controls.addView(pill("◀ 10초", true) { skip(-10_000) }, LinearLayout.LayoutParams(wrap(), dp(34)))
+        btnPlay = ImageView(this).apply {
+            setImageResource(R.drawable.ic_play)
+            imageTintList = ColorStateList.valueOf(BG)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
+            setPadding(dp(13), dp(13), dp(13), dp(13))
+            elevation = dp(6).toFloat()
+            setOnClickListener { togglePause() }
+        }
+        controls.addView(btnPlay, LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginStart = dp(10); marginEnd = dp(10) })
+        controls.addView(pill("10초 ▶", true) { skip(10_000) }, LinearLayout.LayoutParams(wrap(), dp(34)))
+        controls.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        btnAb = pill("구간 반복") { cycleAb() }
+        controls.addView(btnAb, LinearLayout.LayoutParams(wrap(), dp(32)))
+        panel.addView(controls)
+
+        // ── 시각 + 움직임 이동 + 타임라인
+        timeBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        timeBox.addView(View(this).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(match(), 1))
+        val trow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(2)) }
+        bigTime = text("--:--:--", 21f, bold = true)
+        trow.addView(bigTime, LinearLayout.LayoutParams(0, wrap(), 1f))
+        trow.addView(pill("◀ 이전 움직임", true) { jumpMotion(-1) }, LinearLayout.LayoutParams(wrap(), dp(32)))
+        trow.addView(pill("다음 ▶", true) { jumpMotion(1) }, LinearLayout.LayoutParams(wrap(), dp(32)).apply { marginStart = dp(6) })
+        timeBox.addView(trow)
         timeline = TimelineView(this).apply {
-            onMove = { t -> bigTime.text = clock(t.toInt()) }
+            onMove = { t -> bigTime.text = clock(t.toInt()); bigTime.setTextColor(CYAN); showPreview(t) }
+            onRelease = { hidePreview(); bigTime.setTextColor(Color.WHITE) }
             onSeek = { t -> seekTo(t) }
         }
-        timeBox.addView(timeline, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(76)))
-        val legend = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(2), dp(16), 0) }
-        legend.addView(dot(SD_COLOR)); legend.addView(text(" SD카드", 12f, SUB).apply { setPadding(0, 0, dp(14), 0) })
-        legend.addView(dot(HA_COLOR)); legend.addView(text(" 홈어시스턴트", 12f, SUB))
-        legend.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        legend.addView(text("끌어서 이동 · 두 손가락으로 확대", 12f, SUB))
+        timeBox.addView(timeline, LinearLayout.LayoutParams(match(), dp(74)).apply { topMargin = dp(4) })
+        val legend = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(2)) }
+        fun leg(c: Int, s: String) {
+            legend.addView(View(this).apply { background = round(c, 2) }, LinearLayout.LayoutParams(dp(9), dp(9)))
+            legend.addView(text(" $s", 11f, SUB).apply { setPadding(0, 0, dp(12), 0) })
+        }
+        leg(ORANGE, "움직임"); leg(HA_COLOR, "홈어시스턴트 녹화"); leg(SD_COLOR, "SD카드")
         timeBox.addView(legend)
+        timeBox.addView(text("끌어서 이동 · 두 손가락으로 시간대 확대/축소", 11f, 0xFF6F7D90.toInt()).apply { gravity = Gravity.CENTER })
 
-        // 아래 스크롤 부분
+        // ── 아래 스크롤 부분
         scroll = ScrollView(this).apply { isFillViewport = true }
-        body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, dp(24))
-        }
-        body.addView(controls)
-
-        dayScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        dayStrip = LinearLayout(this).apply { setPadding(dp(12), dp(10), dp(12), dp(2)) }
-        dayScroll.addView(dayStrip)
-        body.addView(dayScroll)
+        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(panel)
         body.addView(timeBox)
-
-        storage = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = round(PANEL, 14)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        body.addView(storage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            setMargins(dp(12), dp(14), dp(12), 0)
-        })
-
-        val headRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(18), dp(12), dp(6)) }
-        listHead = text("", 16f, bold = true)
-        headRow.addView(listHead, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        headRow.addView(textBtn("이 날 모두 지우기") { confirmDeleteDay() }.apply { setTextColor(0xFFFF8A80.toInt()) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)))
-        body.addView(headRow)
-        listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(12), 0) }
+        chips = LinearLayout(this).apply { setPadding(dp(14), dp(14), dp(14), dp(4)) }
+        body.addView(chips)
+        val sec = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(8)) }
+        secTitle = text("", 15f, bold = true)
+        sec.addView(secTitle, LinearLayout.LayoutParams(0, wrap(), 1f))
+        secInfo = text("", 11f, SUB)
+        sec.addView(secInfo)
+        body.addView(sec)
+        listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(14), dp(100)) }
         body.addView(listBox)
-
         scroll.addView(body)
-        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        setContentView(root)
+        root.addView(scroll, LinearLayout.LayoutParams(match(), 0, 1f))
+        setContentView(frame)
+
+        // ── 떠 있는 아래 탭: 실시간 · 녹화영상 · 설정
+        nav = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(0xF2161F2C.toInt(), 28, 0xFF263345.toInt())
+            elevation = dp(10).toFloat()
+        }
+        fun navItem(res: Int, label: String, on: Boolean, onClick: () -> Unit) {
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setOnClickListener { onClick() }
+            }
+            val c = if (on) Color.WHITE else 0xFF7D8A9C.toInt()
+            col.addView(ImageView(this).apply { setImageResource(res); imageTintList = ColorStateList.valueOf(c) }, LinearLayout.LayoutParams(dp(20), dp(20)))
+            col.addView(text(label, 10f, c, on))
+            nav.addView(col, LinearLayout.LayoutParams(0, match(), 1f))
+        }
+        navItem(R.drawable.ic_videocam, "실시간", false) { finish() }
+        navItem(R.drawable.ic_folder, "녹화영상", true) { scroll.smoothScrollTo(0, 0) }
+        navItem(R.drawable.ic_settings, "설정", false) {
+            startActivity(Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("open", "settings"))
+            finish()
+        }
+        frame.addView(nav, FrameLayout.LayoutParams(dp(240), dp(56), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(16) })
+
+        // ── 고르기 모드 아래 줄
+        selBar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(0xF2161F2C.toInt(), 28, 0xFF263345.toInt())
+            elevation = dp(10).toFloat()
+            setPadding(dp(8), 0, dp(8), 0)
+            visibility = View.GONE
+        }
+        selBar.addView(pill("전체 선택") { selectAllVisible() }, LinearLayout.LayoutParams(wrap(), dp(36)))
+        selCount = text("", 13f, 0xFFD5DCE6.toInt()).apply { gravity = Gravity.CENTER }
+        selBar.addView(selCount, LinearLayout.LayoutParams(0, wrap(), 1f))
+        selBar.addView(text("지우기", 14f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            background = round(0xFFE5484D.toInt(), 18)
+            setPadding(dp(16), 0, dp(16), 0)
+            setOnClickListener { confirmDelete(clips.filter { it.key in selected }) }
+        }, LinearLayout.LayoutParams(wrap(), dp(36)))
+        frame.addView(selBar, FrameLayout.LayoutParams(match(), dp(56), Gravity.BOTTOM).apply { setMargins(dp(14), 0, dp(14), dp(16)) })
+
+        // ── 타임라인을 끌 때 뜨는 미리보기
+        val pv = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = round(0xFF0B121B.toInt(), 10, CYAN)
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+        }
+        previewImg = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(Color.BLACK) }
+        pv.addView(previewImg, LinearLayout.LayoutParams(dp(176), dp(99)))
+        previewText = text("", 11f, bold = true).apply { gravity = Gravity.CENTER; setPadding(0, dp(3), 0, dp(3)) }
+        pv.addView(previewText, LinearLayout.LayoutParams(dp(176), wrap()))
+        preview = PopupWindow(pv, wrap(), wrap(), false).apply { isTouchable = false; elevation = dp(8).toFloat() }
     }
 
-    private fun dot(color: Int) = View(this).apply {
-        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }
-        layoutParams = LinearLayout.LayoutParams(dp(9), dp(9))
-    }
+    // ───────────────────────── 세로 / 전체 화면 ─────────────────────────
 
     private fun moveTo(v: View, parent: ViewGroup, index: Int = -1) {
         (v.parent as? ViewGroup)?.removeView(v)
         parent.addView(v, index)
     }
-
-    // ───────────────────────── 세로 / 전체 화면 ─────────────────────────
 
     private fun toggleFull() {
         if (full) {
@@ -319,30 +450,32 @@ class PlaybackActivity : Activity() {
 
     private fun applyOrientation(land: Boolean) {
         full = land
-        btnFull.setImageResource(if (land) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
+        hidePreview()
         if (land) {
             topBar.visibility = View.GONE
             scroll.visibility = View.GONE
-            videoBox.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            moveTo(timeBox, fsBar)
+            nav.visibility = View.GONE
+            selBar.visibility = View.GONE
+            videoBox.layoutParams = LinearLayout.LayoutParams(match(), 0, 1f)
             moveTo(controls, fsBar)
+            moveTo(timeBox, fsBar)
             fsBar.visibility = View.VISIBLE
             hideSystemBars()
         } else {
             topBar.visibility = View.VISIBLE
             scroll.visibility = View.VISIBLE
+            nav.visibility = if (selecting) View.GONE else View.VISIBLE
+            selBar.visibility = if (selecting) View.VISIBLE else View.GONE
             val w = resources.displayMetrics.widthPixels
-            videoBox.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, w * 9 / 16)
+            videoBox.layoutParams = LinearLayout.LayoutParams(match(), w * 9 / 16)
             fsBar.visibility = View.GONE
-            moveTo(controls, body, 0)
-            moveTo(timeBox, body, body.indexOfChild(dayScroll) + 1)
+            moveTo(controls, panel)
+            moveTo(timeBox, body, 1)
             showSystemBars()
         }
     }
 
     // ───────────────────────── 목록 받기 ─────────────────────────
-
-    private var haNote = ""
 
     private fun loadList() {
         if (!loadedOnce) videoMsg.text = "녹화 목록을 받는 중…"
@@ -358,26 +491,39 @@ class PlaybackActivity : Activity() {
                     val arr = o.getJSONArray("files")
                     (0 until arr.length()).map {
                         val f = arr.getJSONObject(it)
-                        makeClip(f.getString("d"), f.getString("f"), f.optLong("s"), null, f.optBoolean("busy"))
+                        makeClip(f.getString("d"), f.getString("f"), f.optLong("s"), null, f.optBoolean("busy"), false)
                     }
                 }
             }.getOrNull()
-            // 홈어시스턴트 (토큰이 있을 때만)
+            // 홈어시스턴트 (토큰이 있을 때만): 목록 · 재생 주소 · 디스크, 오래된 것 정리
             var note = ""
-            var haDisk: Pair<Double, Double>? = null
-            val ha: List<Clip> = if (prefs.haToken.isEmpty()) emptyList() else runCatching {
-                val items = HaMedia.list(prefs)
-                haDisk = HaMedia.disk(prefs)
-                items.map { haClip(it) }
-            }.getOrElse { e ->
-                note = if (e is SecurityException) "홈어시스턴트 토큰이 맞지 않아요" else "홈어시스턴트 녹화 목록을 못 받았어요"
-                emptyList()
+            var bundle: HaMedia.Bundle? = null
+            if (prefs.haToken.isNotEmpty()) {
+                val keep = prefs.keepDays
+                val cut = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(System.currentTimeMillis() - keep * 86400_000L))
+                bundle = runCatching {
+                    HaMedia.load(prefs, keep) { item ->
+                        val d = Regex("""(\d{8})_\d{6}""").find(item.title)?.groupValues?.get(1)
+                        d != null && d < cut
+                    }
+                }.getOrElse { e ->
+                    note = if (e is SecurityException) "홈어시스턴트 토큰이 맞지 않아요" else "홈어시스턴트 녹화 목록을 못 받았어요"
+                    null
+                }
             }
+            val ha = bundle?.items?.map { haClip(it) } ?: emptyList()
             ui.post {
                 if (isFinishing) return@post
-                haNote = note
                 if (note.isNotEmpty()) toast(note)
-                showStorage(cam != null, sdTotal, sdFree, haDisk)
+                haUrls = bundle?.urls ?: emptyMap()
+                storageText = listOfNotNull(
+                    bundle?.disk?.let { String.format(Locale.KOREA, "홈어시스턴트 %.1f GB 남음", it.first) },
+                    when {
+                        cam == null -> null
+                        sdTotal > 0 -> String.format(Locale.KOREA, "SD카드 %.1f GB 남음", sdFree / 1024.0)
+                        else -> null
+                    },
+                ).joinToString(" · ")
                 if (cam == null && ha.isEmpty()) {
                     videoMsg.text = "카메라에 연결하지 못했어요 (${prefs.host})"
                     videoMsg.visibility = View.VISIBLE
@@ -394,33 +540,36 @@ class PlaybackActivity : Activity() {
         return if (p.size == 3) p[0] * 3600 + p[1] * 60 + p[2] else -1
     }
 
-    private fun makeClip(day: String, file: String, size: Long, haId: String?, busy: Boolean): Clip {
+    private fun makeClip(day: String, file: String, size: Long, haId: String?, busy: Boolean, auto: Boolean): Clip {
         val key = "$day/$file/" + (if (haId != null) "ha" else "sd")
         val known = durs.getInt(key, 0)
-        return Clip(day, file, size, haId, secOf(file), if (known > 0) known else 300, known > 0, busy)
+        return Clip(day, file, size, haId, secOf(file), if (known > 0) known else if (auto) 60 else 300, known > 0, busy, auto)
     }
 
-    /** HA 파일 이름 "20261213_130520.mp4" → 날짜 20261213, "13-05-20.mp4" */
+    /** HA 파일 이름 "20261213_130520.mp4" (움직임 녹화는 "_m" 이 붙음) → 날짜 20261213, "13-05-20.mp4" */
     private fun haClip(it: HaMedia.Item): Clip {
         val m = Regex("""(\d{8})_(\d{2})(\d{2})(\d{2})""").find(it.title)
+        val auto = it.title.contains("_m")
         return if (m != null) {
             val (d, hh, mm, ss) = m.destructured
-            makeClip(d, "$hh-$mm-$ss.mp4", 0, it.id, false)
-        } else Clip("기타", it.title, 0, it.id, -1, 0, false, false)
+            makeClip(d, "$hh-$mm-$ss.mp4", 0, it.id, false, auto)
+        } else Clip("기타", it.title, 0, it.id, -1, 0, false, false, auto)
     }
+
+    private fun urlOf(c: Clip): String? = if (c.ha) haUrls[c.haId] else prefs.recFileUrl(c.day, c.file)
 
     private fun setClips(all: List<Clip>) {
         val sorted = all.sortedWith(compareBy({ it.day }, { it.start }, { it.ha }))
         val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
         val nowSec = Calendar.getInstance().let { it.get(Calendar.HOUR_OF_DAY) * 3600 + it.get(Calendar.MINUTE) * 60 + it.get(Calendar.SECOND) }
-        // 길이를 모르는 것: 같은 곳(SD/HA)의 다음 영상까지, 최대 5분. 지금 녹화 중인 건 지금까지
-        val lastHa = sorted.lastOrNull { it.ha && it.start >= 0 }
+        // 길이를 모르는 것: 같은 종류의 다음 영상까지(최대 기본 길이). 지금 녹화 중인 건 지금까지
+        val lastManual = sorted.lastOrNull { it.manual && it.start >= 0 }
         for ((i, c) in sorted.withIndex()) {
             if (c.start < 0 || c.durKnown) continue
-            val next = sorted.subList(i + 1, sorted.size).firstOrNull { it.day == c.day && it.ha == c.ha && it.start >= 0 }
-            var d = 300
+            val next = sorted.subList(i + 1, sorted.size).firstOrNull { it.day == c.day && it.ha == c.ha && it.autoRec == c.autoRec && it.start >= 0 }
+            var d = c.dur
             if (next != null && next.start > c.start) d = minOf(d, next.start - c.start)
-            val live = c.busy || (c === lastHa && prefs.haRecEndsAt > System.currentTimeMillis())
+            val live = c.busy || (c === lastManual && prefs.haRecEndsAt > System.currentTimeMillis())
             if (live && c.day == today && nowSec > c.start) d = nowSec - c.start
             c.dur = d.coerceAtLeast(5)
         }
@@ -428,153 +577,270 @@ class PlaybackActivity : Activity() {
         days = sorted.map { it.day }.distinct()
         val keep = cur?.key
         cur = keep?.let { k -> sorted.firstOrNull { it.key == k } }
+        selected.retainAll(sorted.map { it.key }.toSet())
         if (clips.isEmpty()) {
-            videoMsg.text = "녹화된 영상이 없어요\n실시간 화면의 ⏺ 녹화로 녹화하세요"
+            videoMsg.text = "녹화된 영상이 없어요\n실시간 화면의 ⏺ 녹화나 설정의 움직임 녹화를 켜 보세요"
             videoMsg.visibility = View.VISIBLE
             day = ""
-            showDays(); showDay()
+            showDay()
             loadedOnce = true
             return
         }
         if (day !in days) day = days.filter { it != "기타" }.lastOrNull() ?: days.last()
-        showDays()
         showDay()
+        loadMotion(day)
         if (!loadedOnce) {
             loadedOnce = true
-            // 처음 열면 가장 최근 영상부터
             clips.lastOrNull { it.day == day && it.start >= 0 }?.let { playClip(it, 0) }
                 ?: run { videoMsg.text = "영상을 고르세요"; videoMsg.visibility = View.VISIBLE }
         }
     }
 
+    /** 그날 카메라 움직임 기록 (막대 + 이벤트) */
+    private fun loadMotion(d: String) {
+        if (d.isEmpty() || d == "기타") return
+        val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+        if (motionDays.containsKey(d) && d != today) { applyMotion(d); return }
+        Thread {
+            val bins = Motion.day(prefs, d)
+            val ev = Motion.events(prefs, d)
+            ui.post {
+                motionDays[d] = bins
+                eventDays[d] = ev
+                applyMotion(d)
+            }
+        }.start()
+    }
+
+    private fun applyMotion(d: String) {
+        val ev = eventDays[d] ?: emptyList()
+        val f = SimpleDateFormat("yyyyMMdd", Locale.US)
+        val dayStart = runCatching { f.parse(d)!!.time / 1000 }.getOrDefault(0L)
+        for (c in clips) if (c.day == d && c.start >= 0 && !c.autoRec) {
+            c.motion = ev.any { e -> e.start - dayStart < c.end && e.end - dayStart > c.start }
+        }
+        if (d == day) {
+            timeline.motion = motionDays[d]
+            showDay()
+        }
+    }
+
     // ───────────────────────── 날짜 / 타임라인 / 목록 ─────────────────────────
 
-    private fun showDays() {
-        dayStrip.removeAllViews()
-        for (d in days) {
-            val sel = d == day
-            dayStrip.addView(TextView(this).apply {
-                text = dayChip(d)
-                textSize = 14f
-                gravity = Gravity.CENTER
-                setTextColor(if (sel) Color.WHITE else 0xFFB8C2D0.toInt())
-                if (sel) typeface = Typeface.DEFAULT_BOLD
-                background = if (sel) round(ACCENT, 18) else round(PANEL, 18)
-                setPadding(dp(14), 0, dp(14), 0)
-                setOnClickListener { selectDay(d) }
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
-        }
-        dayScroll.post { dayScroll.fullScroll(View.FOCUS_RIGHT) }
+    private fun stepDay(dir: Int) {
+        val real = days.filter { it != "기타" }
+        if (real.isEmpty()) return
+        val i = real.indexOf(day)
+        val n = if (i < 0) real.size - 1 else i + dir
+        if (n < 0) { toast("이전 녹화가 없어요"); return }
+        if (n >= real.size) { toast("가장 최근 날이에요"); return }
+        selectDay(real[n])
     }
 
     private fun selectDay(d: String) {
         if (d == day) return
         day = d
-        showDays()
+        timeline.motion = motionDays[d]
         showDay()
-        val first = clips.lastOrNull { it.day == d && it.start >= 0 }
-        if (first != null) timeline.jumpTo(first.start.toDouble()).also { bigTime.text = clock(first.start) }
+        loadMotion(d)
+        val last = clips.lastOrNull { it.day == d && it.start >= 0 }
+        if (last != null) { timeline.jumpTo(last.start.toDouble()); bigTime.text = clock(last.start) }
     }
 
     private fun showDay() {
+        dateText.text = if (day.isEmpty()) "녹화 없음" else "📅  ${dayLong(day)}  ▾"
         val list = clips.filter { it.day == day }
         timeline.segs = list.filter { it.start >= 0 }.map { TimelineView.Seg(it.start, it.end, it.ha) }
         val c = cur
-        if (c != null && c.day == day) timeline.setTime(c.start + (player?.time ?: 0) / 1000.0)
-        listHead.text = if (day.isEmpty()) "영상 없음" else "${dayLabel(day)} · ${list.size}개"
+        if (c != null && c.day == day && !timeline.busy) timeline.setTime(c.start + (player?.time ?: 0) / 1000.0)
+
+        // 종류 칩
+        chips.removeAllViews()
+        val counts = listOf("all" to "전체 ${list.size}", "motion" to "움직임 ${list.count { it.motion }}", "manual" to "수동 ${list.count { it.manual }}")
+        for ((k, label) in counts) {
+            val p = pill(label, true) { filter = k; showDay() }
+            setPillOn(p, filter == k)
+            chips.addView(p, LinearLayout.LayoutParams(wrap(), dp(32)).apply { marginEnd = dp(6) })
+        }
+        val shown = list.filter { when (filter) { "motion" -> it.motion; "manual" -> it.manual; else -> true } }
+        val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+        secTitle.text = if (day == today) "오늘의 녹화" else if (day.isEmpty()) "녹화" else "${dayShort(day)} 녹화"
+        secInfo.text = storageText
         listBox.removeAllViews()
-        for (clip in list.reversed()) listBox.addView(clipRow(clip))
+        if (shown.isEmpty()) listBox.addView(text(if (list.isEmpty()) "이 날은 녹화가 없어요" else "이 종류의 영상이 없어요", 13f, SUB).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(24), 0, dp(24))
+        })
+        for (clip in shown.reversed()) listBox.addView(card(clip))
+        updateSelCount()
     }
 
-    private fun clipRow(c: Clip): View {
+    private fun card(c: Clip): View {
         val playing = cur?.key == c.key
         val row = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = round(if (playing) 0xFF1E2C44.toInt() else PANEL, 12, if (playing) ACCENT else 0)
-            setPadding(dp(14), dp(10), dp(4), dp(10))
-            setOnClickListener { playClip(c, 0) }
+            background = round(if (playing) 0xFF172540.toInt() else 0xFF151F2C.toInt(), 14, if (playing) ACCENT else LINE)
+            setPadding(dp(8), dp(8), dp(4), dp(8))
+            setOnClickListener {
+                if (selecting) { toggleSel(c); showDay() } else playClip(c, 0)
+            }
+            setOnLongClickListener { if (!selecting) setSelecting(true); toggleSel(c); showDay(); true }
         }
-        row.addView(View(this).apply {
-            background = round(if (c.ha) HA_COLOR else SD_COLOR, 2)
-        }, LinearLayout.LayoutParams(dp(4), dp(34)).apply { marginEnd = dp(12) })
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(text(if (c.start >= 0) clock(c.start) else c.file, 16f, bold = true))
+        if (selecting) {
+            val on = c.key in selected
+            row.addView(View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    if (on) setColor(ACCENT) else setStroke(dp(2), 0xFF5A687A.toInt())
+                }
+            }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8); marginStart = dp(2) })
+        }
+        // 썸네일
+        val th = FrameLayout(this).apply { background = round(Color.BLACK, 8); clipToOutline = true }
+        val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        th.addView(iv, FrameLayout.LayoutParams(match(), match()))
+        val tagText = when { c.motion -> "움직임"; c.manual -> "수동"; else -> "SD" }
+        th.addView(text(tagText, 9f, if (c.motion) 0xFF1A1206.toInt() else Color.WHITE, true).apply {
+            background = round(if (c.motion) 0xEBFF9F1C.toInt() else if (c.ha) 0xE62EB872.toInt() else 0xE64D7CFF.toInt(), 4)
+            setPadding(dp(4), 0, dp(4), 0)
+        }, FrameLayout.LayoutParams(wrap(), wrap(), Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(3), 0, 0, dp(3)) })
+        if (c.start >= 0) th.addView(text(String.format(Locale.US, "%d:%02d", c.dur / 60, c.dur % 60), 9f).apply {
+            background = round(0xB3000000.toInt(), 4)
+            setPadding(dp(4), 0, dp(4), 0)
+        }, FrameLayout.LayoutParams(wrap(), wrap(), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(3), dp(3)) })
+        row.addView(th, LinearLayout.LayoutParams(dp(92), dp(52)))
+        if (!c.busy) thumbs.load(c.key, { urlOf(c) }, minOf(1000L, c.dur * 500L), iv)
+
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
+        col.addView(text(if (c.start >= 0) clock(c.start) else c.file, 15f, bold = true))
         val sub = ArrayList<String>()
-        sub += if (c.ha) "홈어시스턴트" else "SD카드"
+        sub += when { c.autoRec -> "움직임 녹화"; c.manual -> "수동 녹화"; c.motion -> "SD카드 · 움직임"; else -> "SD카드" }
         if (c.start >= 0) sub += durLabel(c)
         if (c.size > 0) sub += String.format(Locale.KOREA, "%.0f MB", c.size / 1048576.0)
         if (c.busy) sub += "녹화 중"
         if (playing) sub += "재생 중"
-        col.addView(text(sub.joinToString(" · "), 12f, SUB))
-        row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        if (!c.busy) row.addView(iconBtn(R.drawable.ic_delete, 44) { confirmDelete(c) }.apply {
-            imageTintList = ColorStateList.valueOf(0xFF8A97A8.toInt())
-        }, LinearLayout.LayoutParams(dp(44), dp(44)))
-        val wrap = FrameLayout(this)
-        wrap.addView(row, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(8)
-        })
-        return wrap
+        col.addView(text(sub.joinToString(" · "), 11f, SUB).apply { setPadding(0, dp(3), 0, 0) })
+        row.addView(col, LinearLayout.LayoutParams(0, wrap(), 1f))
+        if (playing) row.addView(View(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(HA_COLOR) }
+        }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(6) })
+        if (!selecting) row.addView(text("⋮", 20f, SUB).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { v -> clipMenu(v, c) }
+        }, LinearLayout.LayoutParams(dp(36), dp(44)))
+        val wrapV = FrameLayout(this)
+        wrapV.addView(row, FrameLayout.LayoutParams(match(), wrap()).apply { bottomMargin = dp(8) })
+        return wrapV
     }
 
-    private fun showStorage(camOk: Boolean, sdTotal: Long, sdFree: Long, ha: Pair<Double, Double>?) {
-        storage.removeAllViews()
-        storage.addView(text("저장 공간", 14f, bold = true))
-        fun bar(label: String, freeGb: Double?, totalGb: Double?, color: Int, none: String) {
-            val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, dp(4)) }
-            line.addView(dot(color))
-            line.addView(text("  $label", 13f, 0xFFD0D7E1.toInt()), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (freeGb == null || totalGb == null || totalGb <= 0) {
-                line.addView(text(none, 13f, SUB))
-                storage.addView(line)
-                return
+    private fun clipMenu(v: View, c: Clip) {
+        val m = PopupMenu(this, v)
+        m.menu.add(0, 1, 0, "재생")
+        m.menu.add(0, 2, 1, "폰에 저장")
+        if (!c.busy) m.menu.add(0, 3, 2, "지우기")
+        m.setOnMenuItemClickListener {
+            when (it.itemId) {
+                1 -> playClip(c, 0)
+                2 -> saveToPhone(c)
+                3 -> confirmDelete(listOf(c))
             }
-            line.addView(text(String.format(Locale.KOREA, "%.1f GB 남음 / %.1f GB", freeGb, totalGb), 13f, Color.WHITE))
-            storage.addView(line)
-            val used = ((totalGb - freeGb) / totalGb * 1000).toInt().coerceIn(0, 1000)
-            storage.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                max = 1000
-                progress = used
-                progressTintList = ColorStateList.valueOf(if (used > 900) 0xFFFF6B5E.toInt() else color)
-                progressBackgroundTintList = ColorStateList.valueOf(0xFF2A3646.toInt())
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6)))
+            true
         }
-        when {
-            !camOk -> bar("카메라 SD카드", null, null, SD_COLOR, "카메라 연결 안 됨")
-            sdTotal == 0L -> bar("카메라 SD카드", null, null, SD_COLOR, "SD카드 없음")
-            sdTotal < 0 -> bar("카메라 SD카드", null, null, SD_COLOR, "알 수 없음")
-            else -> bar("카메라 SD카드", sdFree / 1024.0, sdTotal / 1024.0, SD_COLOR, "")
-        }
-        when {
-            prefs.haToken.isEmpty() -> bar("홈어시스턴트", null, null, HA_COLOR, "설정에서 연결")
-            ha == null -> bar("홈어시스턴트", null, null, HA_COLOR, "알 수 없음")
-            else -> bar("홈어시스턴트", ha.first, ha.second, HA_COLOR, "")
-        }
-        if (camOk && sdTotal > 0) storage.addView(text("SD카드가 차면 가장 오래된 영상부터 자동으로 지워져요", 11f, SUB).apply {
-            setPadding(0, dp(8), 0, 0)
-        })
+        m.show()
     }
 
-    // ───────────────────────── 지우기 ─────────────────────────
+    // ───────────────────────── 달력 ─────────────────────────
 
-    private fun confirmDelete(c: Clip) {
-        val where = if (c.ha) "홈어시스턴트" else "카메라 SD카드"
+    private fun showCalendar() {
+        if (days.isEmpty()) return
+        val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+        val cal = Calendar.getInstance().apply { time = runCatching { fmt.parse(day)!! }.getOrDefault(Date()); set(Calendar.DAY_OF_MONTH, 1) }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(8)); setBackgroundColor(0xFF161F2C.toInt()) }
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val title = text("", 16f, bold = true).apply { gravity = Gravity.CENTER }
+        val grid = GridLayout(this).apply { columnCount = 7 }
+        var dlg: AlertDialog? = null
+        fun render() {
+            title.text = SimpleDateFormat("yyyy년 M월", Locale.KOREA).format(cal.time)
+            grid.removeAllViews()
+            val cw = (resources.displayMetrics.widthPixels - dp(100)) / 7
+            for (w in listOf("일", "월", "화", "수", "목", "금", "토"))
+                grid.addView(text(w, 11f, 0xFF6F7D90.toInt()).apply { gravity = Gravity.CENTER }, GridLayout.LayoutParams().apply { width = cw; height = dp(24) })
+            val c2 = cal.clone() as Calendar
+            val blanks = c2.get(Calendar.DAY_OF_WEEK) - 1
+            repeat(blanks) { grid.addView(View(this), GridLayout.LayoutParams().apply { width = cw; height = dp(44) }) }
+            val n = c2.getActualMaximum(Calendar.DAY_OF_MONTH)
+            for (dn in 1..n) {
+                c2.set(Calendar.DAY_OF_MONTH, dn)
+                val key = fmt.format(c2.time)
+                val has = key in days
+                val mot = has && clips.any { it.day == key && it.motion }
+                val sel = key == day
+                val cell = FrameLayout(this)
+                cell.addView(text("$dn", 14f, if (sel) Color.WHITE else if (has) 0xFFCFD6E0.toInt() else 0xFF3C4858.toInt(), sel).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(7), 0, 0)
+                    if (sel) background = round(ACCENT, 10)
+                }, FrameLayout.LayoutParams(match(), match()).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
+                if (has) cell.addView(View(this).apply {
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (sel) Color.WHITE else if (mot) ORANGE else HA_COLOR) }
+                }, FrameLayout.LayoutParams(dp(5), dp(5), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(7) })
+                if (has) cell.setOnClickListener { dlg?.dismiss(); selectDay(key) }
+                grid.addView(cell, GridLayout.LayoutParams().apply { width = cw; height = dp(44) })
+            }
+        }
+        head.addView(text("‹", 22f, SUB).apply { gravity = Gravity.CENTER; setOnClickListener { cal.add(Calendar.MONTH, -1); render() } }, LinearLayout.LayoutParams(dp(44), dp(40)))
+        head.addView(title, LinearLayout.LayoutParams(0, wrap(), 1f))
+        head.addView(text("›", 22f, SUB).apply { gravity = Gravity.CENTER; setOnClickListener { cal.add(Calendar.MONTH, 1); render() } }, LinearLayout.LayoutParams(dp(44), dp(40)))
+        box.addView(head)
+        box.addView(grid)
+        val leg = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(4)) }
+        leg.addView(text("●", 11f, ORANGE)); leg.addView(text(" 움직임 있었던 날    ", 11f, SUB))
+        leg.addView(text("●", 11f, HA_COLOR)); leg.addView(text(" 녹화만 있는 날", 11f, SUB))
+        box.addView(leg)
+        render()
+        dlg = AlertDialog.Builder(this).setView(box).create()
+        dlg.window?.setBackgroundDrawable(round(0xFF161F2C.toInt(), 20))
+        dlg.show()
+    }
+
+    // ───────────────────────── 고르기 / 지우기 / 저장 ─────────────────────────
+
+    private fun setSelecting(on: Boolean) {
+        selecting = on
+        if (!on) selected.clear()
+        btnSelect.text = if (on) "취소" else "선택"
+        if (!full) {
+            nav.visibility = if (on) View.GONE else View.VISIBLE
+            selBar.visibility = if (on) View.VISIBLE else View.GONE
+        }
+        showDay()
+    }
+
+    private fun toggleSel(c: Clip) {
+        if (c.busy) { toast("녹화 중인 영상은 못 골라요"); return }
+        if (!selected.remove(c.key)) selected.add(c.key)
+    }
+
+    private fun selectAllVisible() {
+        val vis = clips.filter { it.day == day && !it.busy && when (filter) { "motion" -> it.motion; "manual" -> it.manual; else -> true } }
+        if (vis.all { it.key in selected }) vis.forEach { selected.remove(it.key) } else vis.forEach { selected.add(it.key) }
+        showDay()
+    }
+
+    private fun updateSelCount() {
+        if (::selCount.isInitialized) selCount.text = "${selected.size}개 선택"
+    }
+
+    private fun confirmDelete(list: List<Clip>) {
+        if (list.isEmpty()) { toast("지울 영상을 골라 주세요"); return }
+        val msg = if (list.size == 1) {
+            val c = list[0]
+            "${dayShort(c.day)} ${if (c.start >= 0) clock(c.start) else c.file} 영상을 ${if (c.ha) "홈어시스턴트" else "카메라 SD카드"}에서 지울까요?"
+        } else "고른 영상 ${list.size}개를 지울까요?"
         AlertDialog.Builder(this)
             .setTitle("영상 지우기")
-            .setMessage("${dayLabel(c.day)} ${if (c.start >= 0) clock(c.start) else c.file} 영상을 $where 에서 지울까요?\n지우면 되돌릴 수 없어요.")
+            .setMessage("$msg\n지우면 되돌릴 수 없어요.")
             .setNegativeButton("취소", null)
-            .setPositiveButton("지우기") { _, _ -> delete(listOf(c)) }
-            .show()
-    }
-
-    private fun confirmDeleteDay() {
-        val list = clips.filter { it.day == day && !it.busy }
-        if (list.isEmpty()) { toast("지울 영상이 없어요"); return }
-        AlertDialog.Builder(this)
-            .setTitle("${dayLabel(day)} 영상 모두 지우기")
-            .setMessage("이 날 영상 ${list.size}개를 모두 지울까요? (지금 녹화 중인 영상은 빼고)\n지우면 되돌릴 수 없어요.")
-            .setNegativeButton("취소", null)
-            .setPositiveButton("모두 지우기") { _, _ -> delete(list) }
+            .setPositiveButton("지우기") { _, _ -> delete(list) }
             .show()
     }
 
@@ -583,7 +849,7 @@ class PlaybackActivity : Activity() {
             stopPlayer()
             cur = null
             btnPlay.setImageResource(R.drawable.ic_play)
-            videoTime.visibility = View.GONE
+            motionTag.visibility = View.GONE
             videoMsg.text = "영상을 고르세요"
             videoMsg.visibility = View.VISIBLE
         }
@@ -591,10 +857,7 @@ class PlaybackActivity : Activity() {
         Thread {
             var ok = 0
             var fail = ""
-            // SD카드: 하루 전체면 한 번에
-            val sd = list.filter { !it.ha }
-            val sdDays = sd.groupBy { it.day }
-            for ((d, items) in sdDays) {
+            for ((d, items) in list.filter { !it.ha }.groupBy { it.day }) {
                 val all = clips.count { it.day == d && !it.ha && !it.busy } == items.size && items.size > 1
                 val queries = if (all) listOf("delday=$d") else items.map { "dd=${it.day}&df=${it.file}" }
                 for (q in queries) runCatching {
@@ -605,19 +868,39 @@ class PlaybackActivity : Activity() {
                     }
                 }.onFailure { fail = "카메라에 연결하지 못했어요" }
             }
-            for (c in list.filter { it.ha }) runCatching {
-                HaMedia.remove(prefs, c.haId!!)
-                ok++
-            }.onFailure { e ->
-                fail = if (e is SecurityException) "홈어시스턴트 토큰이 맞지 않아요"
-                    else "홈어시스턴트에서 못 지웠어요 (관리자 토큰이 필요해요)"
+            val ha = list.filter { it.ha }
+            if (ha.isNotEmpty()) runCatching { HaMedia.remove(prefs, ha.map { it.haId!! }); ok += ha.size }.onFailure { e ->
+                fail = if (e is SecurityException) "홈어시스턴트 토큰이 맞지 않아요" else "홈어시스턴트에서 못 지웠어요 (관리자 토큰이 필요해요)"
             }
             for (c in list) durs.edit().remove(c.key).apply()
             ui.post {
                 if (isFinishing) return@post
                 toast(if (fail.isEmpty()) "${ok}개 지웠어요" else if (ok > 0) "${ok}개 지웠어요 · $fail" else fail)
+                if (selecting) setSelecting(false)
                 loadList()
             }
+        }.start()
+    }
+
+    private fun saveToPhone(c: Clip) {
+        val url = urlOf(c) ?: run { toast("영상 주소를 못 받았어요"); return }
+        toast("폰에 저장하는 중…")
+        Thread {
+            val ok = runCatching {
+                val name = "HomeCam_${c.day}_${c.file.removeSuffix(".mp4").replace("-", "")}.mp4"
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/HomeCam")
+                }
+                val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
+                val dl = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+                dl.newCall(Request.Builder().url(url).build()).execute().use { r ->
+                    if (!r.isSuccessful) throw Exception("HTTP ${r.code}")
+                    contentResolver.openOutputStream(uri)!!.use { out -> r.body!!.byteStream().copyTo(out) }
+                }
+            }.isSuccess
+            ui.post { toast(if (ok) "동영상(Movies/HomeCam)에 저장했어요" else "저장하지 못했어요") }
         }.start()
     }
 
@@ -639,7 +922,6 @@ class PlaybackActivity : Activity() {
         val next = list.firstOrNull { it.start > t }
         if (next != null) {
             toast("녹화 없는 구간이라 ${clock(next.start)} 영상부터 볼게요")
-            timeline.jumpTo(next.start.toDouble())
             playClip(next, 0)
         } else {
             toast("이 뒤로는 녹화가 없어요")
@@ -647,29 +929,46 @@ class PlaybackActivity : Activity() {
         }
     }
 
+    /** 이전/다음 움직임: 움직임 기록의 시작 시각과 움직임 영상의 시작 */
+    private fun jumpMotion(dir: Int) {
+        val f = SimpleDateFormat("yyyyMMdd", Locale.US)
+        val dayStart = runCatching { f.parse(day)!!.time / 1000 }.getOrDefault(0L)
+        val marks = (eventDays[day].orEmpty().map { (it.start - dayStart).toInt() } +
+            clips.filter { it.day == day && it.motion && it.start >= 0 }.map { it.start })
+            .filter { m -> clips.any { it.day == day && it.start >= 0 && m < it.end && m + 60 > it.start } }
+            .distinct().sorted()
+        val t = timeline.time
+        val target = if (dir > 0) marks.firstOrNull { it > t + 2 } else marks.lastOrNull { it < t - 2 }
+        if (target == null) { toast(if (dir > 0) "다음 움직임이 없어요" else "이전 움직임이 없어요"); return }
+        timeline.jumpTo(target.toDouble())
+        seekTo(target.toDouble())
+    }
+
     private fun playClip(c: Clip, offsetMs: Long) {
         stopPlayer()
         cur = c
-        if (c.day != day) { day = c.day; showDays() }
+        abState = 0; showAb()
+        if (c.day != day) { day = c.day; timeline.motion = motionDays[day]; loadMotion(day) }
         showDay()
         if (c.start >= 0) {
             timeline.jumpTo(c.start + offsetMs / 1000.0)
             bigTime.text = clock(c.start + (offsetMs / 1000).toInt())
         }
+        motionTag.visibility = if (c.motion) View.VISIBLE else View.GONE
         videoMsg.text = "불러오는 중…"
         videoMsg.visibility = View.VISIBLE
-        videoTime.text = "${dayChip(c.day)}  ${if (c.start >= 0) clock(c.start + (offsetMs / 1000).toInt()) else c.file}"
-        videoTime.visibility = View.VISIBLE
-        if (c.ha) {
-            Thread {
-                val u = runCatching { HaMedia.playUrl(prefs, c.haId!!) }.getOrNull()
-                ui.post {
-                    if (isFinishing || cur !== c) return@post
-                    if (u == null) { videoMsg.text = "홈어시스턴트에서 이 영상을 못 가져왔어요"; return@post }
-                    startMedia(u, offsetMs)
-                }
-            }.start()
-        } else startMedia(prefs.recFileUrl(c.day, c.file), offsetMs)
+        val known = urlOf(c)
+        if (known != null) { startMedia(known, offsetMs); return }
+        // HA 주소를 아직 못 받았으면 지금 받음
+        Thread {
+            val u = runCatching { HaMedia.playUrl(prefs, c.haId!!) }.getOrNull()
+            ui.post {
+                if (isFinishing || cur !== c) return@post
+                if (u == null) { videoMsg.text = "홈어시스턴트에서 이 영상을 못 가져왔어요"; return@post }
+                haUrls = haUrls + (c.haId!! to u)
+                startMedia(u, offsetMs)
+            }
+        }.start()
     }
 
     private fun startMedia(url: String, offsetMs: Long) {
@@ -683,7 +982,7 @@ class PlaybackActivity : Activity() {
                 MediaPlayer.Event.Playing -> ui.post {
                     btnPlay.setImageResource(R.drawable.ic_pause)
                     videoMsg.visibility = View.GONE
-                    if (rate != 1f) player?.rate = rate
+                    player?.let { p -> if (rate != 1f) p.rate = rate; p.volume = if (soundOn) 100 else 0 }
                 }
                 MediaPlayer.Event.Paused, MediaPlayer.Event.Stopped -> ui.post { btnPlay.setImageResource(R.drawable.ic_play) }
             }
@@ -730,20 +1029,17 @@ class PlaybackActivity : Activity() {
                     c.dur = sec
                     c.durKnown = true
                     durs.edit().putInt(c.key, sec).apply()
-                    if (c.day == day) {
-                        timeline.segs = clips.filter { it.day == day && it.start >= 0 }.map { TimelineView.Seg(it.start, it.end, it.ha) }
-                    }
+                    if (c.day == day) timeline.segs = clips.filter { it.day == day && it.start >= 0 }.map { TimelineView.Seg(it.start, it.end, it.ha) }
                 }
             }
-            if (c.start >= 0 && mp.time >= 0) {
+            // 구간 반복
+            if (abState == 2 && mp.time >= abB) mp.time = abA
+            if (c.start >= 0 && mp.time >= 0 && !timeline.busy) {
                 val t = c.start + mp.time / 1000.0
-                if (!timeline.busy) {
-                    if (c.day == day) timeline.setTime(t)
-                    bigTime.text = clock(t.toInt())
-                }
-                videoTime.text = "${dayChip(c.day)}  ${clock(t.toInt())}"
+                if (c.day == day) timeline.setTime(t)
+                bigTime.text = clock(t.toInt())
             }
-            ui.postDelayed(this, 500)
+            ui.postDelayed(this, 400)
         }
     }
 
@@ -764,9 +1060,99 @@ class PlaybackActivity : Activity() {
 
     private fun cycleSpeed() {
         rate = when (rate) { 1f -> 2f; 2f -> 4f; 4f -> 8f; else -> 1f }
-        btnSpeed.text = if (rate == 1f) "1x" else "${rate.toInt()}x"
-        btnSpeed.background = round(if (rate == 1f) PANEL2 else ACCENT, 20)
+        btnSpeed.text = String.format(Locale.US, "%.1fx", rate)
+        setPillOn(btnSpeed, rate != 1f)
         player?.rate = rate
+    }
+
+    private fun cycleAb() {
+        val mp = player ?: run { toast("영상을 재생할 때 쓸 수 있어요"); return }
+        when (abState) {
+            0 -> { abA = mp.time.coerceAtLeast(0); abState = 1; toast("반복 시작점을 정했어요 · 끝날 곳에서 한 번 더 누르세요") }
+            1 -> {
+                if (mp.time < abA + 1000) { toast("시작점보다 뒤에서 눌러 주세요"); return }
+                abB = mp.time; abState = 2; mp.time = abA
+            }
+            else -> abState = 0
+        }
+        showAb()
+    }
+
+    private fun showAb() {
+        btnAb.text = when (abState) { 1 -> "A ✓ · B?"; 2 -> "A–B 반복"; else -> "구간 반복" }
+        setPillOn(btnAb, abState != 0)
+    }
+
+    private fun toggleSound() {
+        soundOn = !soundOn
+        player?.volume = if (soundOn) 100 else 0
+        btnSound.text = if (soundOn) "  소리" else "  음소거"
+        val dr = getDrawable(if (soundOn) R.drawable.ic_volume_up else R.drawable.ic_volume_off)?.apply { setBounds(0, 0, dp(16), dp(16)) }
+        btnSound.setCompoundDrawablesRelative(dr, null, null, null)
+    }
+
+    private fun snapshot() {
+        fun find(v: View): TextureView? {
+            if (v is TextureView) return v
+            if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
+            return null
+        }
+        val bmp = find(videoLayout)?.bitmap
+        if (player == null || bmp == null) { toast("영상이 나올 때 찍을 수 있어요"); return }
+        Thread {
+            val ok = runCatching {
+                val name = "HomeCam_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/HomeCam")
+                }
+                val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+                contentResolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            }.isSuccess
+            ui.post { toast(if (ok) "사진첩(Pictures/HomeCam)에 저장했어요" else "저장 실패") }
+        }.start()
+    }
+
+    // ───────────────────────── 끌 때 미리보기 ─────────────────────────
+
+    private var previewAt = -1.0
+    private val previewRun = Runnable {
+        val t = previewAt
+        val c = clips.filter { it.day == day && it.start >= 0 && it.start <= t && t < it.end }.maxByOrNull { it.start }
+        val u = c?.let { urlOf(it) }
+        if (c == null || u == null) {
+            previewImg.setImageDrawable(null)
+            previewText.text = "${clock(t.toInt())} · 녹화 없음"
+            return@Runnable
+        }
+        val kind = if (c.motion) "움직임" else if (c.manual) "수동 녹화" else "SD카드"
+        thumbs.preview(c.key, u, ((t - c.start) * 1000).toLong()) { b ->
+            if (previewAt == t) {
+                if (b != null) previewImg.setImageBitmap(b)
+                previewText.text = "${clock(t.toInt())} · $kind"
+            }
+        }
+    }
+
+    private fun showPreview(t: Double) {
+        previewAt = t
+        previewText.text = clock(t.toInt())
+        if (!preview.isShowing) ui.post {
+            // 그리는 도중(밀어서 넘길 때)에 부를 수 있어서 한 박자 뒤에 띄움
+            if (preview.isShowing || !timeline.isAttachedToWindow || !timeline.busy) return@post
+            val loc = IntArray(2)
+            timeline.getLocationInWindow(loc)
+            val pw = dp(180)
+            preview.showAtLocation(timeline, Gravity.NO_GRAVITY, loc[0] + timeline.width / 2 - pw / 2, loc[1] - dp(140))
+        }
+        ui.removeCallbacks(previewRun)
+        ui.postDelayed(previewRun, 220)
+    }
+
+    private fun hidePreview() {
+        ui.removeCallbacks(previewRun)
+        if (::preview.isInitialized && preview.isShowing) preview.dismiss()
     }
 
     private fun stopPlayer() {
@@ -800,25 +1186,13 @@ class PlaybackActivity : Activity() {
         return if (c.durKnown) t else "약 $t"
     }
 
-    private fun dayLabel(day: String): String = if (day == "기타") "기타" else runCatching {
-        val d = SimpleDateFormat("yyyyMMdd", Locale.US).parse(day)!!
-        SimpleDateFormat("M월 d일 (E)", Locale.KOREA).format(d)
+    private fun dayShort(day: String): String = if (day == "기타") "기타" else runCatching {
+        SimpleDateFormat("M월 d일 (E)", Locale.KOREA).format(SimpleDateFormat("yyyyMMdd", Locale.US).parse(day)!!)
     }.getOrDefault(day)
 
-    /** 날짜 칸: 오늘 / 어제 / 12.11 (목) */
-    private fun dayChip(day: String): String {
-        if (day == "기타") return "기타"
-        val f = SimpleDateFormat("yyyyMMdd", Locale.US)
-        val cal = Calendar.getInstance()
-        val today = f.format(cal.time)
-        cal.add(Calendar.DAY_OF_MONTH, -1)
-        val yday = f.format(cal.time)
-        return when (day) {
-            today -> "오늘"
-            yday -> "어제"
-            else -> runCatching { SimpleDateFormat("M.d (E)", Locale.KOREA).format(f.parse(day)!!) }.getOrDefault(day)
-        }
-    }
+    private fun dayLong(day: String): String = if (day == "기타") "기타" else runCatching {
+        SimpleDateFormat("yyyy년 M월 d일 (E)", Locale.KOREA).format(SimpleDateFormat("yyyyMMdd", Locale.US).parse(day)!!)
+    }.getOrDefault(day)
 
     @Suppress("DEPRECATION")
     private fun hideSystemBars() {
@@ -847,11 +1221,14 @@ class PlaybackActivity : Activity() {
 
     companion object {
         private const val BG = 0xFF0E1621.toInt()
-        private const val PANEL = 0xFF161F2C.toInt()
-        private const val PANEL2 = 0xFF223044.toInt()
+        private const val PANEL = 0xFF121B27.toInt()
+        private const val LINE = 0xFF1F2B3A.toInt()
+        private const val LINE2 = 0xFF2A3748.toInt()
         private const val ACCENT = 0xFF4D7CFF.toInt()
         private const val SD_COLOR = 0xFF4D7CFF.toInt()
         private const val HA_COLOR = 0xFF2EB872.toInt()
+        private const val ORANGE = 0xFFFF9F1C.toInt()
+        private const val CYAN = 0xFF22D3EE.toInt()
         private const val SUB = 0xFF8A97A8.toInt()
     }
 }

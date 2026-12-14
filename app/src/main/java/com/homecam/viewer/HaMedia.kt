@@ -1,21 +1,24 @@
 package com.homecam.viewer
 
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /**
- * 홈어시스턴트에 녹화된 영상 (HA 미디어 → homecam). HA 웹소켓 API 로 목록을 받고,
- * 재생할 때는 잠깐 쓰는 서명 주소를 받아 그 주소를 그대로 재생함.
+ * 홈어시스턴트: 녹화 영상(HA 미디어 → homecam), 디스크, 알림 서비스, 움직임 녹화 자동화.
  * 밖에서는 Remote.haBase 가 앱 안 Tailscale 중계 주소를 줌. 네트워크를 쓰니 백그라운드에서 부를 것.
  */
 object HaMedia {
     const val DIR = "media-source://media_source/local/homecam"
+    const val AUTOMATION_ID = "homecam_motion"
 
     data class Item(val id: String, val title: String)
 
@@ -24,73 +27,177 @@ object HaMedia {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    /** HA 웹소켓 한 번 열고 인증한 뒤 명령 하나를 보내 결과(result)를 받음. 실패하면 예외 */
-    private fun call(prefs: Prefs, base: String, cmd: JSONObject): JSONObject {
-        val ws = base.replaceFirst("http", "ws") + "/api/websocket"
-        val q = LinkedBlockingQueue<Any>()
-        val sock = http.newWebSocket(Request.Builder().url(ws).build(), object : WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) { q.put(text) }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { q.put(t) }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { q.put(Exception("closed $code")) }
-        })
-        try {
-            fun next(): JSONObject {
-                val m = q.poll(15, TimeUnit.SECONDS) ?: throw Exception("홈어시스턴트가 답이 없어요")
-                if (m is Throwable) throw m
-                return JSONObject(m as String)
+    /** 웹소켓 한 번 열어 인증하고 명령 여러 개를 차례로 보냄 */
+    private class Session(prefs: Prefs, val base: String) : AutoCloseable {
+        private val q = LinkedBlockingQueue<Any>()
+        private var nextId = 1
+        private val sock: WebSocket = http.newWebSocket(
+            Request.Builder().url(base.replaceFirst("http", "ws") + "/api/websocket").build(),
+            object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) { q.put(text) }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { q.put(t) }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { q.put(Exception("closed $code")) }
+            })
+
+        private fun next(): JSONObject {
+            val m = q.poll(15, TimeUnit.SECONDS) ?: throw Exception("홈어시스턴트가 답이 없어요")
+            if (m is Throwable) throw m
+            return JSONObject(m as String)
+        }
+
+        init {
+            try {
+                var m = next()
+                if (m.optString("type") == "auth_required") {
+                    sock.send(JSONObject().put("type", "auth").put("access_token", prefs.haToken).toString())
+                    m = next()
+                }
+                if (m.optString("type") != "auth_ok") throw SecurityException("토큰이 맞지 않아요")
+            } catch (e: Throwable) {
+                sock.close(1000, null)
+                throw e
             }
-            var m = next()
-            if (m.optString("type") == "auth_required") {
-                sock.send(JSONObject().put("type", "auth").put("access_token", prefs.haToken).toString())
-                m = next()
-            }
-            if (m.optString("type") != "auth_ok") throw SecurityException("토큰이 맞지 않아요")
-            sock.send(cmd.put("id", 1).toString())
+        }
+
+        fun call(cmd: JSONObject): JSONObject {
+            val id = nextId++
+            sock.send(cmd.put("id", id).toString())
             while (true) {
-                m = next()
-                if (m.optString("type") == "result" && m.optInt("id") == 1) {
+                val m = next()
+                if (m.optString("type") == "result" && m.optInt("id") == id) {
                     if (!m.optBoolean("success")) throw Exception(m.optJSONObject("error")?.optString("message") ?: "실패")
                     return m.optJSONObject("result") ?: JSONObject()
                 }
             }
-        } finally {
-            sock.close(1000, null)
         }
+
+        override fun close() { sock.close(1000, null) }
+    }
+
+    private fun <T> session(prefs: Prefs, block: (Session) -> T): T {
+        val base = Remote.haBase(prefs)
+        return Session(prefs, base).use(block)
     }
 
     /** homecam 폴더의 영상 목록 */
-    fun list(prefs: Prefs): List<Item> {
-        val base = Remote.haBase(prefs)
-        val r = call(prefs, base, JSONObject().put("type", "media_source/browse_media").put("media_content_id", DIR))
+    fun list(prefs: Prefs): List<Item> = session(prefs) { s -> browse(s) }
+
+    private fun browse(s: Session): List<Item> {
+        val r = s.call(JSONObject().put("type", "media_source/browse_media").put("media_content_id", DIR))
         val ch = r.optJSONArray("children") ?: return emptyList()
         return (0 until ch.length()).map { ch.getJSONObject(it) }
             .filter { it.optBoolean("can_play") }
             .map { Item(it.getString("media_content_id"), it.optString("title")) }
     }
 
-    /** 영상 지우기 (HA 관리자 토큰이어야 함) */
-    fun remove(prefs: Prefs, id: String) {
-        val base = Remote.haBase(prefs)
-        call(prefs, base, JSONObject().put("type", "media_source/local_source/remove").put("media_content_id", id))
-    }
-
-    /** HA 디스크 (남은 GB, 전체 GB). HA OS 가 아니거나 권한이 없으면 null */
-    fun disk(prefs: Prefs): Pair<Double, Double>? = runCatching {
-        val base = Remote.haBase(prefs)
-        val r = call(prefs, base, JSONObject().put("type", "supervisor/api").put("endpoint", "/host/info").put("method", "get"))
-        val free = r.optDouble("disk_free", -1.0)
-        val total = r.optDouble("disk_total", -1.0)
-        if (free < 0 || total <= 0) null else free to total
-    }.getOrNull()
-
-    /** 재생할 주소 (잠깐 쓰는 서명이 붙어 있음) */
-    fun playUrl(prefs: Prefs, id: String): String {
-        val base = Remote.haBase(prefs)
-        val r = call(prefs, base, JSONObject().put("type", "media_source/resolve_media").put("media_content_id", id))
+    private fun resolve(s: Session, id: String): String {
+        val cmd = { e: Boolean ->
+            JSONObject().put("type", "media_source/resolve_media").put("media_content_id", id).apply { if (e) put("expires", 3600) }
+        }
+        // 서명을 1시간 쓰게 (넘기기·이어보기 중에 끊기지 않게). 옛 HA 면 expires 없이
+        val r = runCatching { s.call(cmd(true)) }.getOrElse { s.call(cmd(false)) }
         val u = r.getString("url")
-        if (!u.startsWith("http")) return base + u
+        if (!u.startsWith("http")) return s.base + u
         // 바깥 주소가 붙어 오면 길(경로+서명)만 떼어 지금 닿는 주소에 붙임
         val uri = java.net.URI(u)
-        return base + uri.rawPath + (uri.rawQuery?.let { "?$it" } ?: "")
+        return s.base + uri.rawPath + (uri.rawQuery?.let { "?$it" } ?: "")
+    }
+
+    /** 재생할 주소 (서명이 붙어 있음) */
+    fun playUrl(prefs: Prefs, id: String): String = session(prefs) { s -> resolve(s, id) }
+
+    /** 목록 + 디스크 + 영상 주소를 한 번에 (녹화영상 화면) */
+    class Bundle(val items: List<Item>, val urls: Map<String, String>, val disk: Pair<Double, Double>?)
+
+    fun load(prefs: Prefs, keepDays: Int, isOld: (Item) -> Boolean): Bundle = session(prefs) { s ->
+        var items = browse(s)
+        if (keepDays > 0) {
+            val old = items.filter(isOld)
+            for (it in old) runCatching { s.call(JSONObject().put("type", "media_source/local_source/remove").put("media_content_id", it.id)) }
+            items = items - old.toSet()
+        }
+        val urls = HashMap<String, String>()
+        for (it in items) runCatching { urls[it.id] = resolve(s, it.id) }
+        val disk = runCatching {
+            val r = s.call(JSONObject().put("type", "supervisor/api").put("endpoint", "/host/info").put("method", "get"))
+            val free = r.optDouble("disk_free", -1.0)
+            val total = r.optDouble("disk_total", -1.0)
+            if (free < 0 || total <= 0) null else free to total
+        }.getOrNull()
+        Bundle(items, urls, disk)
+    }
+
+    /** 영상 지우기 (HA 관리자 토큰이어야 함) */
+    fun remove(prefs: Prefs, ids: List<String>) = session(prefs) { s ->
+        for (id in ids) s.call(JSONObject().put("type", "media_source/local_source/remove").put("media_content_id", id))
+    }
+
+    // ───────── REST: 알림 서비스 · 자동화 ─────────
+
+    private fun rest(prefs: Prefs, path: String, body: JSONObject? = null): String {
+        val b = Request.Builder().url(Remote.haBase(prefs) + path).header("Authorization", "Bearer ${prefs.haToken}")
+        if (body != null) b.post(body.toString().toRequestBody("application/json".toMediaType()))
+        http.newCall(b.build()).execute().use { r ->
+            if (r.code == 401) throw SecurityException("토큰이 맞지 않아요")
+            if (!r.isSuccessful) throw Exception("HTTP ${r.code}")
+            return r.body?.string() ?: ""
+        }
+    }
+
+    /** 폰 알림 서비스 목록 (notify.mobile_app_*) */
+    fun notifyServices(prefs: Prefs): List<String> {
+        val arr = JSONArray(rest(prefs, "/api/services"))
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.optString("domain") != "notify") continue
+            val sv = o.optJSONObject("services") ?: continue
+            return sv.keys().asSequence().filter { it.startsWith("mobile_app_") }.map { "notify.$it" }.sorted().toList()
+        }
+        return emptyList()
+    }
+
+    /**
+     * 움직임 녹화 자동화를 HA 에 만들거나 고침. 카메라가 웹훅을 부르면 camera.record 로 1분씩 녹화,
+     * notify=1 이면 폰 알림. 끌 때는 카메라가 웹훅을 안 부르면 되니 자동화는 그대로 둠.
+     */
+    fun writeAutomation(prefs: Prefs) {
+        val actions = JSONArray()
+        if (prefs.motionNotify.isNotEmpty()) {
+            actions.put(JSONObject()
+                .put("if", JSONArray().put(JSONObject().put("condition", "template")
+                    .put("value_template", "{{ (trigger.json.notify | default(0) | int(0)) == 1 }}")))
+                .put("then", JSONArray().put(JSONObject()
+                    .put("action", prefs.motionNotify)
+                    .put("data", JSONObject()
+                        .put("title", prefs.camName)
+                        .put("message", "움직임이 감지됐어요")
+                        .put("data", JSONObject()
+                            .put("image", "/api/camera_proxy/${prefs.haEntity}")
+                            .put("tag", "homecam_motion"))))))
+        }
+        actions.put(JSONObject()
+            .put("action", "camera.record")
+            .put("target", JSONObject().put("entity_id", prefs.haEntity))
+            .put("data", JSONObject()
+                .put("filename", "/media/homecam/{{ now().strftime('%Y%m%d_%H%M%S') }}_m.mp4")
+                .put("duration", "{{ trigger.json.dur | default(60) | int(60) }}")
+                .put("lookback", 5)))
+        val conditions = JSONArray()
+        if (prefs.motionAwayOnly) conditions.put(JSONObject()
+            .put("condition", "numeric_state").put("entity_id", "zone.home").put("below", 1))
+        val cfg = JSONObject()
+            .put("id", AUTOMATION_ID)
+            .put("alias", "홈캠 움직임 녹화")
+            .put("description", "홈캠 앱이 만든 자동화예요. 앱의 '움직임 녹화' 설정에서 바꿔요.")
+            .put("mode", "parallel")
+            .put("max", 10)
+            .put("triggers", JSONArray().put(JSONObject()
+                .put("trigger", "webhook")
+                .put("webhook_id", prefs.motionHookId)
+                .put("allowed_methods", JSONArray().put("POST"))
+                .put("local_only", true)))
+            .put("conditions", conditions)
+            .put("actions", actions)
+        rest(prefs, "/api/config/automation/config/$AUTOMATION_ID", cfg)
     }
 }

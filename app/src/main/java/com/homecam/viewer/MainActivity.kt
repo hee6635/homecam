@@ -932,6 +932,12 @@ class MainActivity : Activity() {
 
     // ───────────────────────── 설정 ─────────────────────────
 
+    /** 녹화영상 화면의 아래 탭 '설정' → 여기로 돌아와 설정 열기 */
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if (intent.getStringExtra("open") == "settings") ui.post { showSettings() }
+    }
+
     private fun showSettings() {
         val pad = (16 * resources.displayMetrics.density).toInt()
         val box = LinearLayout(this).apply {
@@ -1009,6 +1015,16 @@ class MainActivity : Activity() {
         }
         val haEntity = field("카메라 엔티티", prefs.haEntity, false)
         val haMinutes = field("한 번 녹화 최대 길이 (분, 1~60)", prefs.haRecMinutes.toString(), true)
+        box.addView(android.widget.Button(this).apply {
+            text = "움직임 녹화 설정  ›"
+            isAllCaps = false
+            setOnClickListener {
+                // 토큰을 방금 넣었을 수 있으니 먼저 저장해 둠
+                prefs.haUrl = haUrl.text.toString()
+                prefs.haToken = haToken.text.toString()
+                startActivity(android.content.Intent(this@MainActivity, MotionActivity::class.java))
+            }
+        })
         // 화면을 안 볼 때 / LED: 카메라 cam.cgi 에서 읽어오고, 저장할 때 바뀌었으면 보냄
         fun radios(title: String, options: List<Pair<String, String>>): List<RadioButton> {
             box.addView(TextView(this).apply { text = title; setPadding(0, pad, 0, 0) })

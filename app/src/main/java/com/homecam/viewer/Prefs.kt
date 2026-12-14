@@ -107,6 +107,29 @@ class Prefs(context: Context) {
 
     fun recUrl(query: String = ""): String =
         "http://$linkHost:$linkPtzPort/cgi-bin/rec.cgi" + if (query.isEmpty()) "" else "?$query"
+
+    /** 움직임 측정/설정 (카메라 motion.cgi) */
+    fun motionUrl(query: String = ""): String =
+        "http://$linkHost:$linkPtzPort/cgi-bin/motion.cgi" + if (query.isEmpty()) "" else "?$query"
+
+    /** 움직임 녹화: 카메라가 부르는 HA 웹훅 이름 (처음 한 번 무작위로 만듦) */
+    val motionHookId: String
+        get() = sp.getString("motionHookId", null) ?: ("homecam_" + java.util.UUID.randomUUID().toString().replace("-", "").take(20))
+            .also { sp.edit().putString("motionHookId", it).apply() }
+
+    /** 움직임 알림을 보낼 HA 알림 서비스 (예: notify.mobile_app_xxx), 빈 값 = 알림 끔 */
+    var motionNotify: String
+        get() = sp.getString("motionNotify", "")!!
+        set(v) = sp.edit().putString("motionNotify", v).apply()
+
+    var motionAwayOnly: Boolean
+        get() = sp.getBoolean("motionAwayOnly", false)
+        set(v) = sp.edit().putBoolean("motionAwayOnly", v).apply()
+
+    /** 홈어시스턴트 녹화를 며칠 뒤 지울지 (0 = 안 지움). 녹화영상 화면을 열 때 정리 */
+    var keepDays: Int
+        get() = sp.getInt("keepDays", 0)
+        set(v) = sp.edit().putInt("keepDays", v).apply()
 }
 
 /** 카메라 talkd 포트 (폰 마이크 → 카메라 스피커) */
