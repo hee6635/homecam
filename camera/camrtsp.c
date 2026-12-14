@@ -364,6 +364,9 @@ static void send_frame(struct client *c, struct stream *s, const struct nalref *
 /* ---- SD card recording (separate writer thread) ---- */
 #include "recorder.c"
 
+/* ---- motion level / events (own thread) ---- */
+#include "motion.c"
+
 /* ---- shbf callbacks (run on the libev thread) ---- */
 static int on_video(int *user, void *buf)
 {
@@ -414,7 +417,10 @@ static int on_video(int *user, void *buf)
     }
     pthread_mutex_unlock(&g_lock);
 
-    if (s->id == 0) rec_video(s, data, len, key, has_params, us);   /* record the mainstream */
+    if (s->id == 0) {
+        rec_video(s, data, len, key, has_params, us);   /* record the mainstream */
+        motion_frame(len, key);
+    }
     p_shbf_free(buf);
     return 0;
 }
@@ -689,6 +695,7 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     load_libs();
     rec_start();
+    motion_start();
 
     int ls = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;
