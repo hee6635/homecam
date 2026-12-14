@@ -1,0 +1,76 @@
+type: vertical-stack
+cards:
+  - type: picture-entity
+    entity: camera.360_kamera
+    camera_view: live
+    show_name: false
+    show_state: false
+  - type: grid
+    columns: 5
+    square: false
+    cards:
+      - type: button
+        icon: mdi:arrow-left-bold
+        show_name: false
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.homecam_left
+      - type: button
+        icon: mdi:arrow-up-bold
+        show_name: false
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.homecam_up
+      - type: button
+        icon: mdi:home-import-outline
+        show_name: false
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.homecam_home
+      - type: button
+        icon: mdi:arrow-down-bold
+        show_name: false
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.homecam_down
+      - type: button
+        icon: mdi:arrow-right-bold
+        show_name: false
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.homecam_right
+  - type: tile
+    entity: select.homecam_preset
+    name: 위치
+    features:
+      - type: select-options
+  - type: grid
+    columns: 2
+    square: false
+    cards:
+      - type: tile
+        entity: binary_sensor.homecam_motion
+        name: 움직임
+      - type: tile
+        entity: switch.homecam_sleep
+        name: 잠자기
+        tap_action:
+          action: toggle
+      - type: tile
+        entity: switch.homecam_motion_rec
+        name: 움직임 녹화
+        tap_action:
+          action: toggle
+      - type: tile
+        entity: select.homecam_led
+        name: LED
