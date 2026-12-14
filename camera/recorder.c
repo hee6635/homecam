@@ -10,7 +10,8 @@
  * (the kernel has no exFAT); it is mounted on first use and dropped when pulled out.
  *
  * /tmp/rec_on exists while recording (osdhook.so turns the icon red); in "ha"
- * mode it is on while Home Assistant (an ffmpeg RTSP client) is pulling the stream. Status for rec.cgi is
+ * mode it is on while Home Assistant (an ffmpeg RTSP client) is pulling the stream AND was asked to
+ * record (/tmp/rec_until, see rec_until below). Status for rec.cgi is
  * kept in /tmp/rec_status.
  *
  * The libev thread only copies frames into a ring buffer; a separate thread
@@ -558,6 +559,29 @@ static void write_status(int mode, int mounted)
     rename(REC_STATUS ".tmp", REC_STATUS);
 }
 
+/* "ha" mode: Home Assistant pulling the stream is not proof of recording (a dashboard live view
+ * pulls it too). /tmp/rec_until holds the epoch until which HA was asked to record: written by
+ * rec.cgi?start=SEC (the app's record button) and by motion.c when it triggers a motion clip. */
+#define REC_UNTIL "/tmp/rec_until"
+
+static time_t rec_until(void)
+{
+    long v = 0;
+    FILE *f = fopen(REC_UNTIL, "r");
+    if (f) { if (fscanf(f, "%ld", &v) != 1) v = 0; fclose(f); }
+    return (time_t)v;
+}
+
+static void rec_until_extend(time_t t)
+{
+    if (rec_until() >= t) return;
+    FILE *f = fopen(REC_UNTIL ".tmp", "w");
+    if (!f) return;
+    fprintf(f, "%ld\n", (long)t);
+    fclose(f);
+    rename(REC_UNTIL ".tmp", REC_UNTIL);
+}
+
 static void set_flag(int on)
 {
     if (on) { int fd = open(REC_FLAG, O_CREAT | O_WRONLY, 0644); if (fd >= 0) close(fd); }
@@ -599,7 +623,7 @@ static void *rec_thread(void *arg)
             pthread_mutex_unlock(&R.lk);
             if (!want && W.fp) { flush_fragment(0); close_file(); }
             if (mode == REC_SD) set_flag(want && W.fp);
-            else if (mode == REC_HA) set_flag(g_ha_streaming);
+            else if (mode == REC_HA) set_flag(g_ha_streaming && now < rec_until());
             else set_flag(0);
             write_status(mode, mounted);
         }

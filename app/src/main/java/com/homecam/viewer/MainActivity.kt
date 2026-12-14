@@ -750,6 +750,8 @@ class MainActivity : Activity() {
             .toRequestBody("application/json".toMediaType())
         prefs.haRecEndsAt = System.currentTimeMillis() + minutes * 60_000L
         toast("홈어시스턴트 녹화 시작 (최대 ${minutes}분)")
+        // 카메라에 '이만큼 녹화한다'고 알림: HA가 영상을 받아 가기만 할 때(대시보드 실시간 보기)는 녹화 표시를 안 켬
+        fetchRecStatus("start=${minutes * 60}")
         // 밖에서는 HA 주소도 앱 안 Tailscale 중계로 (중계를 만드는 데 네트워크를 씀 → 백그라운드)
         Thread {
         val req = Request.Builder()

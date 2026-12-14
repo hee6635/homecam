@@ -3,6 +3,7 @@
 #   rec.cgi                 -> status JSON
 #   rec.cgi?mode=off|sd|ha  -> choose where recording happens (camrtsp reads it within 5 s)
 #   rec.cgi?stop=N          -> end Home Assistant's recording: drop it and refuse it for N s more
+#   rec.cgi?start=SEC       -> Home Assistant was asked to record SEC s (only then is "ha" mode "recording")
 CONF=/mnt/data/etc/record.conf
 FLAG=/tmp/rec_on
 STATUS=/tmp/rec_status
@@ -28,7 +29,11 @@ for kv in $QUERY_STRING; do
         delday) case "$val" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) DELDAY="$val" ;; esac ;;
         stop) case "$val" in ''|*[!0-9]*) val=60 ;; esac
               [ "$val" -gt 3700 ] && val=3700
+              rm -f /tmp/rec_until
               echo $(($(date +%s) + val + 15)) > /tmp/rec_block ;;
+        start) case "$val" in ''|*[!0-9]*) val=600 ;; esac      # HA was asked to record SEC seconds
+              [ "$val" -gt 3700 ] && val=3700
+              echo $(($(date +%s) + val + 10)) > /tmp/rec_until.tmp && mv /tmp/rec_until.tmp /tmp/rec_until ;;
     esac
 done
 IFS="$OLD_IFS"

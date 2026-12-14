@@ -123,6 +123,7 @@ static void mo_hook(int notify)
     snprintf(p->path, sizeof p->path, "%s", mc.path);
     p->port = mc.port;
     snprintf(p->body, sizeof p->body, "{\"dur\":%d,\"notify\":%d}", MO_CHUNK, notify);
+    rec_until_extend(time(NULL) + MO_CHUNK + 10);    /* "recording" while HA records this chunk */
     pthread_t th;
     pthread_attr_t at;
     pthread_attr_init(&at);
