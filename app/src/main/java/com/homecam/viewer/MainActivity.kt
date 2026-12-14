@@ -938,6 +938,91 @@ class MainActivity : Activity() {
         if (intent.getStringExtra("open") == "settings") ui.post { showSettings() }
     }
 
+    /**
+     * 홈어시스턴트 기기 연결: 카메라(hamqtt)가 HA의 MQTT(Mosquitto)에 붙을 로그인을 카메라에 넣는다.
+     * 비밀번호는 카메라에만 저장되고 앱에는 남기지 않는다 (hex 로 보내 특수문자도 그대로).
+     */
+    private fun showHaDevice() {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
+        val gray = 0xFF8A97A8.toInt()
+        box.addView(TextView(this).apply {
+            text = "연결하면 홈어시스턴트에 '홈캠' 기기가 생겨요. 움직임 감지, 움직임 녹화·알림, 민감도, 잠자기, LED, " +
+                "위치(프리셋), 방향 버튼을 홈어시스턴트 화면과 자동화에서 쓸 수 있어요.\n\n" +
+                "처음 한 번: 홈어시스턴트 → 설정 → 사람 → 사용자 탭 → 사용자 추가에서 '홈캠' 전용 사용자를 만들고 " +
+                "(관리자 아님), 그 아이디와 비밀번호를 아래에 넣어 주세요."
+            setTextColor(gray)
+        })
+        val status = TextView(this).apply { text = "카메라에서 불러오는 중…"; setPadding(0, pad / 2, 0, pad / 2) }
+        box.addView(status)
+        box.addView(TextView(this).apply { text = "아이디 (사용자 이름)" })
+        val user = EditText(this).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI; box.addView(this) }
+        box.addView(TextView(this).apply { text = "비밀번호" })
+        val pass = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            box.addView(this)
+        }
+        var configured = false
+        fun hex(s: String) = s.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
+        fun unhex(h: String) = runCatching {
+            String(h.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), Charsets.UTF_8)
+        }.getOrDefault("")
+        fun show(st: JSONObject?) {
+            if (st == null) { status.text = "카메라에 닿지 못했어요"; return }
+            configured = st.optBoolean("configured")
+            if (configured && user.text.isEmpty()) user.setText(unhex(st.optString("user")))
+            if (configured) pass.hint = "그대로 두면 저장된 비밀번호 사용"
+            status.text = when (st.optString("state")) {
+                "ok" -> "✅ 연결됨 · 홈어시스턴트 → 설정 → 기기에서 '홈캠'을 찾아보세요"
+                "auth" -> "❌ 아이디나 비밀번호가 맞지 않아요"
+                "down", "connecting" -> if (configured) "연결 중… (홈어시스턴트 MQTT에 닿지 못하면 계속 이 상태예요)" else "연결 안 됨"
+                "stopped" -> "카메라 연결 프로그램이 꺼져 있어요 (1분 안에 다시 켜져요)"
+                else -> "연결 안 됨"
+            }
+        }
+        fun call(body: String?) {
+            val rb = Request.Builder().url(prefs.mqttUrl())
+            if (body != null) rb.post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+            http.newCall(rb.build()).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) { ui.post { show(null) } }
+                override fun onResponse(call: Call, response: Response) {
+                    val st = response.use { r -> runCatching { JSONObject(r.body!!.string()) }.getOrNull() }
+                    ui.post { show(st) }
+                }
+            })
+        }
+        call(null)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("홈어시스턴트 기기 연결")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("연결", null)
+            .setNeutralButton("연결 끊기", null)
+            .setNegativeButton("닫기", null)
+            .show()
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val haHost = runCatching { android.net.Uri.parse(prefs.haUrl).host }.getOrNull().orEmpty()
+            val u = user.text.toString().trim()
+            val p = pass.text.toString()
+            when {
+                !haHost.matches(Regex("""\d+\.\d+\.\d+\.\d+""")) ->
+                    toast("설정의 홈어시스턴트 주소를 IP로 넣어 주세요 (예: http://192.168.50.243)")
+                u.isEmpty() -> toast("아이디를 넣어 주세요")
+                p.isEmpty() && !configured -> toast("비밀번호를 넣어 주세요")
+                else -> {
+                    status.text = "연결해 보는 중…"
+                    call("host=$haHost&user=${hex(u)}&pass=${hex(p)}")
+                    pass.setText("")
+                }
+            }
+        }
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            status.text = "끊는 중…"
+            user.setText("")
+            pass.hint = ""
+            call("clear=1")
+        }
+    }
+
     private fun showSettings() {
         val pad = (16 * resources.displayMetrics.density).toInt()
         val box = LinearLayout(this).apply {
@@ -1023,6 +1108,14 @@ class MainActivity : Activity() {
                 prefs.haUrl = haUrl.text.toString()
                 prefs.haToken = haToken.text.toString()
                 startActivity(android.content.Intent(this@MainActivity, MotionActivity::class.java))
+            }
+        })
+        box.addView(android.widget.Button(this).apply {
+            text = "홈어시스턴트 기기 연결  ›"
+            isAllCaps = false
+            setOnClickListener {
+                prefs.haUrl = haUrl.text.toString()
+                showHaDevice()
             }
         })
         // 화면을 안 볼 때 / LED: 카메라 cam.cgi 에서 읽어오고, 저장할 때 바뀌었으면 보냄

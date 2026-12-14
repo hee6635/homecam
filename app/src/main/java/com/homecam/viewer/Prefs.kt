@@ -109,6 +109,9 @@ class Prefs(context: Context) {
         "http://$linkHost:$linkPtzPort/cgi-bin/rec.cgi" + if (query.isEmpty()) "" else "?$query"
 
     /** 움직임 측정/설정 (카메라 motion.cgi) */
+    /** 홈어시스턴트 기기 연결 (카메라 hamqtt 의 MQTT 로그인) */
+    fun mqttUrl(): String = "http://$linkHost:$linkPtzPort/cgi-bin/mqtt.cgi"
+
     fun motionUrl(query: String = ""): String =
         "http://$linkHost:$linkPtzPort/cgi-bin/motion.cgi" + if (query.isEmpty()) "" else "?$query"
 
