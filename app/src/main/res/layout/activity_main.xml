@@ -358,10 +358,10 @@
                 android:orientation="horizontal">
 
                 <TextView
-                    android:id="@+id/actSiren"
+                    android:id="@+id/actSay"
                     style="@style/ActionButton"
-                    android:drawableStart="@drawable/ic_siren"
-                    android:text="경보 사이렌" />
+                    android:drawableStart="@drawable/ic_volume_up"
+                    android:text="음성 방송" />
 
                 <TextView
                     android:id="@+id/actLight"

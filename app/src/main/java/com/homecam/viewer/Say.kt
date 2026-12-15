@@ -1,0 +1,164 @@
+package com.homecam.viewer
+
+import android.content.Context
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+/**
+ * 음성 방송 (TTS): 폰의 음성 합성으로 글을 소리로 만들어 카메라 스피커로 틀어 줌.
+ *
+ * 양방향 대화와 같은 카메라 talkd (포트 8556) 로 보냄. 머리말 없이 보내면 talkd 는
+ * 16비트 PCM, 8 kHz, 모노 를 실시간 속도로 받는다고 봄 → 실제 시간에 맞춰 조금씩 보냄.
+ */
+object Say {
+    private const val RATE = 8000
+    private const val CHUNK = 320               // 40 ms
+    private const val LEAD_MS = 160L            // 이만큼은 미리 보내 둠 (끊김 방지)
+
+    @Volatile var busy = false
+        private set
+    @Volatile private var sock: Socket? = null
+
+    /** onEnd(null) = 다 말함, onEnd("…") = 문제 (UI 스레드 아님) */
+    fun speak(ctx: Context, text: String, host: String, port: Int, onEnd: (String?) -> Unit) {
+        if (busy) return
+        busy = true
+        Thread {
+            var err: String? = null
+            try {
+                val pcm = synth(ctx.applicationContext, text)
+                send(pcm, host, port)
+            } catch (t: Throwable) {
+                err = t.message ?: t.javaClass.simpleName
+            } finally {
+                busy = false
+                sock = null
+            }
+            onEnd(err)
+        }.start()
+    }
+
+    fun stop() { runCatching { sock?.close() } }
+
+    // ── 글 → 8 kHz 소리 ──
+
+    private fun synth(ctx: Context, text: String): ShortArray {
+        val ready = CountDownLatch(1)
+        var initOk = false
+        val tts = TextToSpeech(ctx) { st -> initOk = st == TextToSpeech.SUCCESS; ready.countDown() }
+        try {
+            if (!ready.await(10, TimeUnit.SECONDS) || !initOk) throw IllegalStateException("폰의 음성 합성을 열 수 없어요")
+            val lang = tts.setLanguage(Locale.KOREAN)
+            if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED)
+                throw IllegalStateException("폰에 한국어 음성이 없어요 (설정 → 텍스트 음성 변환에서 받기)")
+            val out = File(ctx.cacheDir, "say.wav").apply { delete() }
+            val done = CountDownLatch(1)
+            var ok = false
+            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) { ok = true; done.countDown() }
+                @Deprecated("Deprecated in Java")
+                override fun onError(id: String?) { done.countDown() }
+                override fun onError(id: String?, code: Int) { done.countDown() }
+            })
+            if (tts.synthesizeToFile(text, Bundle(), out, "say") != TextToSpeech.SUCCESS)
+                throw IllegalStateException("음성을 만들지 못했어요")
+            if (!done.await(30, TimeUnit.SECONDS) || !ok || !out.exists())
+                throw IllegalStateException("음성을 만들지 못했어요")
+            return readWav(out.readBytes()).also { out.delete() }
+        } finally {
+            runCatching { tts.shutdown() }
+        }
+    }
+
+    /** WAV (16비트 PCM) → 8 kHz 모노, 소리 크기를 꽉 차게 */
+    private fun readWav(b: ByteArray): ShortArray {
+        fun u16(o: Int) = (b[o].toInt() and 0xff) or ((b[o + 1].toInt() and 0xff) shl 8)
+        fun u32(o: Int) = u16(o).toLong() or (u16(o + 2).toLong() shl 16)
+        if (b.size < 44 || String(b, 0, 4) != "RIFF" || String(b, 8, 4) != "WAVE") throw IllegalStateException("음성 파일 형식이 달라요")
+        var rate = 0; var ch = 1; var bits = 16
+        var dataOff = -1; var dataLen = 0
+        var p = 12
+        while (p + 8 <= b.size) {
+            val id = String(b, p, 4)
+            var len = u32(p + 4)
+            if (id == "fmt ") { ch = u16(p + 10); rate = u32(p + 12).toInt(); bits = u16(p + 22) }
+            if (id == "data") {
+                dataOff = p + 8
+                if (len <= 0 || dataOff + len > b.size) len = (b.size - dataOff).toLong()   // 크기가 안 적힌 파일
+                dataLen = len.toInt()
+                break
+            }
+            p += 8 + len.toInt() + (len.toInt() and 1)
+        }
+        if (dataOff < 0 || rate <= 0 || bits != 16 || ch < 1) throw IllegalStateException("음성 파일 형식이 달라요")
+        val n = dataLen / (2 * ch)
+        val src = FloatArray(n) { i ->
+            var s = 0
+            for (c in 0 until ch) s += u16(dataOff + (i * ch + c) * 2).toShort().toInt()
+            s.toFloat() / ch
+        }
+        // 줄이기: 출력 한 칸에 해당하는 원본 구간의 평균 (높은 소리가 거칠게 섞이지 않게)
+        val ratio = rate.toDouble() / RATE
+        val m = (n / ratio).toInt()
+        val dst = FloatArray(m)
+        var peak = 1f
+        for (i in 0 until m) {
+            val a = (i * ratio).toInt()
+            val e = minOf(n, maxOf(a + 1, ((i + 1) * ratio).toInt()))
+            var s = 0f
+            for (k in a until e) s += src[k]
+            val v = s / (e - a)
+            dst[i] = v
+            if (abs(v) > peak) peak = abs(v)
+        }
+        val g = 29000f / peak
+        return ShortArray(m) { (dst[it] * g).toInt().coerceIn(-32768, 32767).toShort() }
+    }
+
+    // ── 카메라로 보내기 ──
+
+    private fun send(voice: ShortArray, host: String, port: Int) {
+        // 끝에 조용한 0.8초: talkd 는 몇 덩어리가 모여야 틀기 시작하므로, 짧은 말("네")도 나오게
+        val pcm = voice.copyOf(voice.size + RATE * 8 / 10)
+        val s = Socket().apply {
+            tcpNoDelay = true
+            connect(InetSocketAddress(host, port), 4000)
+        }
+        sock = s
+        try {
+            // 카메라 마이크 소리가 같은 연결로 돌아옴: 받아서 버림 (안 받으면 카메라 쪽이 막힐 수 있음)
+            val input = s.getInputStream()
+            Thread { runCatching { val b = ByteArray(4096); while (input.read(b) >= 0) {} } }.start()
+            val out = s.getOutputStream()
+            val buf = ByteArray(CHUNK * 2)
+            val t0 = System.currentTimeMillis()
+            var i = 0
+            while (i < pcm.size) {
+                val n = minOf(CHUNK, pcm.size - i)
+                for (k in 0 until n) {
+                    val v = pcm[i + k].toInt()
+                    buf[2 * k] = v.toByte(); buf[2 * k + 1] = (v shr 8).toByte()
+                }
+                out.write(buf, 0, n * 2)
+                i += n
+                // 실제 시간보다 LEAD_MS 이상 앞서지 않게
+                val due = t0 + i * 1000L / RATE - LEAD_MS
+                val wait = due - System.currentTimeMillis()
+                if (wait > 0) Thread.sleep(wait)
+            }
+            out.flush()
+            Thread.sleep(LEAD_MS + 600)        // 마지막 말이 다 나올 때까지
+        } finally {
+            runCatching { s.close() }
+        }
+    }
+}

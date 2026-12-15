@@ -56,6 +56,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("soundOn", true)
         set(v) = sp.edit().putBoolean("soundOn", v).apply()
 
+    /** 음성 방송: 최근에 말한 문장 (줄바꿈으로 나눔, 최근 것이 위) */
+    var sayRecent: List<String>
+        get() = sp.getString("sayRecent", "")!!.split('\n').filter { it.isNotBlank() }
+        set(v) = sp.edit().putString("sayRecent", v.take(6).joinToString("\n")).apply()
+
     /** 절전 모드: 실시간 화면에서도 폰 설정대로 화면이 꺼짐 (꺼지면 영상도 멈춤) */
     var powerSave: Boolean
         get() = sp.getBoolean("powerSave", false)

@@ -10,6 +10,13 @@
     <!-- 대화할 때 통화 모드 + 큰 스피커 -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
+    <!-- 음성 방송: 폰의 음성 합성 엔진을 찾을 수 있게 (안드로이드 11+) -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

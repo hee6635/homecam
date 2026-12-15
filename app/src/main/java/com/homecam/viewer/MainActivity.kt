@@ -115,7 +115,7 @@ class MainActivity : Activity() {
         // 아이콘 크기 맞추기 (벡터 기본 24dp)
         sizeIcons(btnRec, 15)
         sizeIcons(findViewById(R.id.title), 21)
-        listOf(R.id.actTalk, R.id.actShot, R.id.actRec, R.id.actSiren, R.id.actLight, R.id.actPreset)
+        listOf(R.id.actTalk, R.id.actShot, R.id.actRec, R.id.actSay, R.id.actLight, R.id.actPreset)
             .forEach { sizeIcons(findViewById(it), 20) }
         listOf(R.id.navLive, R.id.navPlayback, R.id.navSettings).forEach { sizeIcons(findViewById(it), 24) }
 
@@ -182,7 +182,7 @@ class MainActivity : Activity() {
         }
 
         // 아직 준비 중인 기능
-        comingSoon(R.id.actSiren, "경보 사이렌", "카메라 스피커를 직접 쓰는 방법을 찾는 중이에요")
+        findViewById<View>(R.id.actSay).setOnClickListener { showSay() }
         findViewById<View>(R.id.actLight).setOnClickListener { toggleLed() }
         updateLedButton(null)
         setupTalk()
@@ -543,6 +543,7 @@ class MainActivity : Activity() {
         showTalk(false)
         tv.setOnClickListener { v ->
             if (Talk.active) { Talk.stop(); return@setOnClickListener }
+            if (Say.busy) { toast("음성 방송이 끝나면 눌러 주세요"); return@setOnClickListener }
             if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
                 return@setOnClickListener
@@ -561,6 +562,67 @@ class MainActivity : Activity() {
             }
             ui.post(talkTick)
         }
+    }
+
+    // ───────── 음성 방송 (TTS): 글을 쓰면 카메라 스피커가 읽어 줌 ─────────
+
+    private fun showSay() {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val input = EditText(this).apply {
+            hint = "카메라 스피커로 말할 내용"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            maxLines = 4
+            box.addView(this)
+        }
+        val status = TextView(this).apply { setTextColor(0xFF8A97A8.toInt()); setPadding(0, pad / 4, 0, pad / 4); box.addView(this) }
+        box.addView(TextView(this).apply { text = "자주 쓰는 말 (누르면 바로 방송)"; setPadding(0, pad / 2, 0, pad / 4) })
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; box.addView(this) }
+
+        var say: (String) -> Unit = {}
+        fun fillChips() {
+            chips.removeAllViews()
+            val fixed = listOf("잠시만 기다려 주세요", "택배는 문 앞에 두고 가 주세요", "곧 나갈게요")
+            (prefs.sayRecent + fixed).distinct().take(8).forEach { s ->
+                chips.addView(TextView(this).apply {
+                    text = "🔊  $s"
+                    textSize = 15f
+                    setPadding(pad / 2, pad / 2, pad / 2, pad / 2)
+                    setOnClickListener { input.setText(s); say(s) }
+                })
+            }
+        }
+        fillChips()
+
+        val dlg = android.app.AlertDialog.Builder(this)
+            .setTitle("음성 방송")
+            .setView(android.widget.ScrollView(this).apply { addView(box) })
+            .setPositiveButton("말하기", null)          // 눌러도 닫히지 않게 아래에서 따로 처리
+            .setNegativeButton("닫기", null)
+            .create()
+        dlg.setOnDismissListener { Say.stop() }
+
+        say = fun(text: String) {
+            val t = text.trim()
+            if (t.isEmpty()) { status.text = "말할 내용을 써 주세요"; return }
+            if (Say.busy) { status.text = "아직 말하는 중이에요"; return }
+            if (Talk.active) { status.text = "양방향 대화 중에는 쓸 수 없어요"; return }
+            status.text = "말하는 중…"
+            prefs.sayRecent = listOf(t) + prefs.sayRecent.filter { it != t }
+            Say.speak(applicationContext, t, prefs.linkHost, prefs.linkTalkPort) { err ->
+                ui.post {
+                    status.text = if (err == null) "✅ 말했어요" else "❌ $err"
+                    if (dlg.isShowing) fillChips()
+                }
+            }
+        }
+        dlg.setOnShowListener {
+            dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener { say(input.text.toString()) }
+        }
+        dlg.show()
     }
 
     /** 대화 중: 내가 말하는 동안은 '말하는 중' 으로 */
