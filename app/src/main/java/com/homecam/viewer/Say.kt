@@ -44,16 +44,24 @@ object Say {
     }
 
     /** onEnd(null) = 다 말함, onEnd("…") = 문제 (UI 스레드 아님) */
-    fun speak(ctx: Context, text: String, style: Style, host: String, port: Int, onEnd: (String?) -> Unit) {
+    fun speak(ctx: Context, text: String, style: Style, host: String, port: Int, onEnd: (String?) -> Unit) =
+        run(host, port, onEnd) { synth(ctx.applicationContext, text, style) }
+
+    /** 음악 파일 (폰에 있는 mp3·m4a 등) 을 앞에서부터 maxSec 초만 틀기 */
+    fun playFile(ctx: Context, uri: android.net.Uri, maxSec: Int, host: String, port: Int, onEnd: (String?) -> Unit) =
+        run(host, port, onEnd) { decode(ctx.applicationContext, uri, maxSec) }
+
+    private fun run(host: String, port: Int, onEnd: (String?) -> Unit, make: () -> ShortArray) {
         if (busy) return
         busy = true
+        stopped = false
         Thread {
             var err: String? = null
             try {
-                val pcm = synth(ctx.applicationContext, text, style)
-                send(pcm, host, port)
+                val pcm = make()
+                if (!stopped) send(pcm, host, port)
             } catch (t: Throwable) {
-                err = t.message ?: t.javaClass.simpleName
+                if (!stopped) err = t.message ?: t.javaClass.simpleName
             } finally {
                 busy = false
                 sock = null
@@ -62,7 +70,94 @@ object Say {
         }.start()
     }
 
-    fun stop() { runCatching { sock?.close() } }
+    @Volatile private var stopped = false
+
+    fun stop() { stopped = true; runCatching { sock?.close() } }
+
+    // ── 음악 파일 → 8 kHz 소리 ──
+
+    private fun decode(ctx: Context, uri: android.net.Uri, maxSec: Int): ShortArray {
+        val ex = android.media.MediaExtractor()
+        var codec: android.media.MediaCodec? = null
+        try {
+            ex.setDataSource(ctx, uri, null)
+            val track = (0 until ex.trackCount).firstOrNull {
+                ex.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            } ?: throw IllegalStateException("소리가 들어 있는 파일이 아니에요")
+            ex.selectTrack(track)
+            val fmt = ex.getTrackFormat(track)
+            var rate = fmt.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
+            var ch = fmt.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
+            val c = android.media.MediaCodec.createDecoderByType(fmt.getString(android.media.MediaFormat.KEY_MIME)!!)
+            codec = c
+            c.configure(fmt, null, null, 0)
+            c.start()
+            var frames = 0L
+            val info = android.media.MediaCodec.BufferInfo()
+            var inDone = false
+            var outDone = false
+            val monoList = ArrayList<FloatArray>()      // 모노로 합친 소리 (원래 빠르기)
+            while (!outDone && !stopped) {
+                if (!inDone) {
+                    val i = c.dequeueInputBuffer(10_000)
+                    if (i >= 0) {
+                        val n = ex.readSampleData(c.getInputBuffer(i)!!, 0)
+                        if (n < 0 || ex.sampleTime > maxSec * 1_000_000L) {
+                            c.queueInputBuffer(i, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true
+                        } else { c.queueInputBuffer(i, 0, n, ex.sampleTime, 0); ex.advance() }
+                    }
+                }
+                val o = c.dequeueOutputBuffer(info, 10_000)
+                if (o == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    c.outputFormat.let { rate = it.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE); ch = it.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) }
+                } else if (o >= 0) {
+                    val b = c.getOutputBuffer(o)!!.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    b.position(info.offset); b.limit(info.offset + info.size)
+                    val sb = b.asShortBuffer()
+                    val n = sb.remaining() / ch
+                    val f = FloatArray(n)
+                    for (k in 0 until n) { var s = 0; for (j in 0 until ch) s += sb.get(k * ch + j); f[k] = s.toFloat() / ch }
+                    monoList.add(f); frames += n
+                    c.releaseOutputBuffer(o, false)
+                    if ((info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outDone = true
+                    if (frames > (maxSec + 1L) * rate) outDone = true
+                }
+            }
+            val src = FloatArray(minOf(frames, maxSec.toLong() * rate).toInt())
+            var p = 0
+            for (f in monoList) { val n = minOf(f.size, src.size - p); if (n <= 0) break; System.arraycopy(f, 0, src, p, n); p += n }
+            val out = to8k(src, rate)
+            // 끝은 1초 동안 서서히 줄여서 뚝 끊기지 않게
+            val fade = minOf(out.size, RATE)
+            for (k in 0 until fade) { val i = out.size - fade + k; out[i] = (out[i] * (fade - k) / fade).toShort() }
+            return out
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { ex.release() }
+        }
+    }
+
+    /** 원래 빠르기 모노 → 8 kHz, 소리 크기를 꽉 차게.
+     *  줄이기: 출력 한 칸에 해당하는 원본 구간의 평균 (높은 소리가 거칠게 섞이지 않게) */
+    private fun to8k(src: FloatArray, rate: Int): ShortArray {
+        val n = src.size
+        val ratio = rate.toDouble() / RATE
+        val m = (n / ratio).toInt()
+        val dst = FloatArray(m)
+        var peak = 1f
+        for (i in 0 until m) {
+            val a = (i * ratio).toInt()
+            val e = minOf(n, maxOf(a + 1, ((i + 1) * ratio).toInt()))
+            var s = 0f
+            for (k in a until e) s += src[k]
+            val v = s / (e - a)
+            dst[i] = v
+            if (abs(v) > peak) peak = abs(v)
+        }
+        val g = 29000f / peak
+        return ShortArray(m) { (dst[it] * g).toInt().coerceIn(-32768, 32767).toShort() }
+    }
 
     // ── 글 → 8 kHz 소리 ──
 
@@ -126,22 +221,7 @@ object Say {
             for (c in 0 until ch) s += u16(dataOff + (i * ch + c) * 2).toShort().toInt()
             s.toFloat() / ch
         }
-        // 줄이기: 출력 한 칸에 해당하는 원본 구간의 평균 (높은 소리가 거칠게 섞이지 않게)
-        val ratio = rate.toDouble() / RATE
-        val m = (n / ratio).toInt()
-        val dst = FloatArray(m)
-        var peak = 1f
-        for (i in 0 until m) {
-            val a = (i * ratio).toInt()
-            val e = minOf(n, maxOf(a + 1, ((i + 1) * ratio).toInt()))
-            var s = 0f
-            for (k in a until e) s += src[k]
-            val v = s / (e - a)
-            dst[i] = v
-            if (abs(v) > peak) peak = abs(v)
-        }
-        val g = 29000f / peak
-        return ShortArray(m) { (dst[it] * g).toInt().coerceIn(-32768, 32767).toShort() }
+        return to8k(src, rate)
     }
 
     // ── 카메라로 보내기 ──
@@ -162,7 +242,7 @@ object Say {
             val buf = ByteArray(CHUNK * 2)
             val t0 = System.currentTimeMillis()
             var i = 0
-            while (i < pcm.size) {
+            while (i < pcm.size && !stopped) {
                 val n = minOf(CHUNK, pcm.size - i)
                 for (k in 0 until n) {
                     val v = pcm[i + k].toInt()

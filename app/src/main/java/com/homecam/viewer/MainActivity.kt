@@ -566,6 +566,23 @@ class MainActivity : Activity() {
 
     // ───────── 음성 방송 (TTS): 글을 쓰면 카메라 스피커가 읽어 줌 ─────────
 
+    /** 열려 있는 음성 방송 창의 상태 줄 (음악 파일을 고르고 돌아왔을 때 씀) */
+    private var sayStatus: TextView? = null
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_SONG) return
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return
+        sayStatus?.text = "🎵 준비하는 중…"
+        Say.playFile(applicationContext, uri, prefs.sayClipSec, prefs.linkHost, prefs.linkTalkPort) { err ->
+            ui.post { sayStatus?.text = if (err == null) "✅ 다 틀었어요" else "❌ $err" }
+        }
+        ui.postDelayed({ if (Say.busy) sayStatus?.text = "🎵 트는 중… (⏹ 로 멈춤)" }, 1500)
+    }
+
     private fun showSay() {
         val pad = (16 * resources.displayMetrics.density).toInt()
         val box = LinearLayout(this).apply {
@@ -618,6 +635,37 @@ class MainActivity : Activity() {
         slider("속도", "느리게", "빠르게", prefs.sayRate) { prefs.sayRate = it }
         slider("높낮이", "낮게", "높게", prefs.sayPitch) { prefs.sayPitch = it }
 
+        // 노래: 폰에 있는 음악 파일을 앞에서부터 잠깐
+        box.addView(TextView(this).apply { text = "노래 잠깐 틀기"; setPadding(0, pad / 2, 0, 0) })
+        val clipGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        listOf(15, 30, 60).forEach { sec ->
+            clipGroup.addView(RadioButton(this).apply {
+                text = "${sec}초"; id = View.generateViewId(); tag = sec
+                isChecked = prefs.sayClipSec == sec
+                setOnClickListener { prefs.sayClipSec = sec }
+            })
+        }
+        box.addView(clipGroup)
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(android.widget.Button(this@MainActivity).apply {
+                text = "🎵 음악 파일 고르기"; isAllCaps = false
+                setOnClickListener {
+                    if (Say.busy) { status.text = "지금 나오는 게 끝나면 눌러 주세요"; return@setOnClickListener }
+                    if (Talk.active) { status.text = "양방향 대화 중에는 쓸 수 없어요"; return@setOnClickListener }
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(android.content.Intent.CATEGORY_OPENABLE); type = "audio/*"
+                    }, REQ_SONG)
+                }
+            })
+            addView(android.widget.Button(this@MainActivity).apply {
+                text = "⏹ 멈추기"; isAllCaps = false
+                setOnClickListener { Say.stop(); status.text = "멈췄어요" }
+            })
+        })
+        sayStatus = status
+
         box.addView(TextView(this).apply { text = "자주 쓰는 말 (누르면 바로 방송)"; setPadding(0, pad / 2, 0, pad / 4) })
         val chips = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; box.addView(this) }
 
@@ -642,7 +690,7 @@ class MainActivity : Activity() {
             .setPositiveButton("말하기", null)          // 눌러도 닫히지 않게 아래에서 따로 처리
             .setNegativeButton("닫기", null)
             .create()
-        dlg.setOnDismissListener { Say.stop() }
+        dlg.setOnDismissListener { sayStatus = null }
 
         say = fun(text: String) {
             val t = text.trim()
@@ -1483,6 +1531,7 @@ class MainActivity : Activity() {
     companion object {
         /** 마이크 권한 요청 번호 */
         private const val REQ_MIC = 71
+        private const val REQ_SONG = 72
         /** 꾹 누를 때 첫 반복까지 기다리는 시간 */
         private const val HOLD_DELAY_MS = 400L
         /** 꾹 누르고 있을 때 명령 간격 */

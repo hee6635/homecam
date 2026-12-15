@@ -72,6 +72,11 @@ class Prefs(context: Context) {
         get() = sp.getInt("sayPitch", 90)
         set(v) = sp.edit().putInt("sayPitch", v).apply()
 
+    /** 노래 잠깐 틀기: 몇 초까지 (15 / 30 / 60) */
+    var sayClipSec: Int
+        get() = sp.getInt("sayClipSec", 30)
+        set(v) = sp.edit().putInt("sayClipSec", v).apply()
+
     /** 절전 모드: 실시간 화면에서도 폰 설정대로 화면이 꺼짐 (꺼지면 영상도 멈춤) */
     var powerSave: Boolean
         get() = sp.getBoolean("powerSave", false)
