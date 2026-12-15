@@ -579,6 +579,7 @@ class MainActivity : Activity() {
         sayStatus?.text = "🎵 준비하는 중…"
         Say.playFile(applicationContext, uri, prefs.sayClipSec, prefs.linkHost, prefs.linkTalkPort) { err ->
             ui.post { sayStatus?.text = if (err == null) "✅ 다 틀었어요" else "❌ $err" }
+            Remote.sendText(prefs, "${Say.lastStats}${if (err != null) " err=$err" else ""}")
         }
         ui.postDelayed({ if (Say.busy) sayStatus?.text = "🎵 트는 중… (⏹ 로 멈춤)" }, 1500)
     }

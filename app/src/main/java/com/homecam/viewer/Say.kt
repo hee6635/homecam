@@ -97,6 +97,11 @@ object Say {
             var inDone = false
             var outDone = false
             val monoList = ArrayList<FloatArray>()      // 모노로 합친 소리 (원래 빠르기)
+            var isFloat = false
+            var outBufs = 0
+            var rawPeak = 0f
+            val mime = fmt.getString(android.media.MediaFormat.KEY_MIME)
+            val trackRate = rate; val trackCh = ch
             while (!outDone && !stopped) {
                 if (!inDone) {
                     val i = c.dequeueInputBuffer(10_000)
@@ -109,20 +114,35 @@ object Say {
                 }
                 val o = c.dequeueOutputBuffer(info, 10_000)
                 if (o == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    c.outputFormat.let { rate = it.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE); ch = it.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) }
+                    readOutFmt(c.outputFormat).let { (r, cc, fl) -> rate = r; ch = cc; isFloat = fl }
                 } else if (o >= 0) {
-                    val b = c.getOutputBuffer(o)!!.order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                    b.position(info.offset); b.limit(info.offset + info.size)
-                    val sb = b.asShortBuffer()
-                    val n = sb.remaining() / ch
-                    val f = FloatArray(n)
-                    for (k in 0 until n) { var s = 0; for (j in 0 until ch) s += sb.get(k * ch + j); f[k] = s.toFloat() / ch }
-                    monoList.add(f); frames += n
+                    outBufs++
+                    // 출력 형식은 버퍼마다 다시 확인 (형식 바뀜 알림이 안 오는 폰도 있음)
+                    if (outBufs == 1) readOutFmt(c.getOutputFormat(o)).let { (r, cc, fl) -> rate = r; ch = cc; isFloat = fl }
+                    val b = c.getOutputBuffer(o)!!.duplicate().order(java.nio.ByteOrder.nativeOrder())
+                    b.limit(info.offset + info.size); b.position(info.offset)
+                    val f: FloatArray
+                    if (isFloat) {
+                        val fb = b.asFloatBuffer()
+                        val n = fb.remaining() / ch
+                        f = FloatArray(n) { k -> var s = 0f; for (j in 0 until ch) s += fb.get(k * ch + j); s * 32767f / ch }
+                    } else {
+                        val sb = b.asShortBuffer()
+                        val n = sb.remaining() / ch
+                        f = FloatArray(n) { k -> var s = 0; for (j in 0 until ch) s += sb.get(k * ch + j); s.toFloat() / ch }
+                    }
+                    for (v in f) { val a = abs(v); if (a > rawPeak) rawPeak = a }
+                    monoList.add(f); frames += f.size
                     c.releaseOutputBuffer(o, false)
                     if ((info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outDone = true
                     if (frames > (maxSec + 1L) * rate) outDone = true
                 }
             }
+            lastStats = "song $mime track ${trackRate}Hz/${trackCh}ch out ${rate}Hz/${ch}ch float=$isFloat " +
+                "codec=${runCatching { c.name }.getOrDefault("?")} bufs=$outBufs frames=$frames rawPeak=${rawPeak.toInt()}"
+            if (stopped) return ShortArray(0)
+            if (frames == 0L) throw IllegalStateException("파일을 풀지 못했어요 ($mime)")
+            if (rawPeak < 1f) throw IllegalStateException("파일을 풀었는데 소리가 비어 있어요 ($mime)")
             val src = FloatArray(minOf(frames, maxSec.toLong() * rate).toInt())
             var p = 0
             for (f in monoList) { val n = minOf(f.size, src.size - p); if (n <= 0) break; System.arraycopy(f, 0, src, p, n); p += n }
@@ -136,6 +156,19 @@ object Say {
             runCatching { codec?.release() }
             runCatching { ex.release() }
         }
+    }
+
+    /** 음악 파일을 마지막으로 풀었을 때의 수치 (문제 찾기용, 카메라 기록으로 보냄) */
+    @Volatile var lastStats = ""
+        private set
+
+    /** 디코더 출력 형식: 빠르기, 채널 수, float 인지 */
+    private fun readOutFmt(f: android.media.MediaFormat): Triple<Int, Int, Boolean> {
+        val r = f.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
+        val c = maxOf(1, f.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT))
+        val fl = android.os.Build.VERSION.SDK_INT >= 24 && f.containsKey(android.media.MediaFormat.KEY_PCM_ENCODING) &&
+            f.getInteger(android.media.MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT
+        return Triple(r, c, fl)
     }
 
     /** 원래 빠르기 모노 → 8 kHz, 소리 크기를 꽉 차게.
