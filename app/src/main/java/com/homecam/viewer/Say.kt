@@ -27,14 +27,30 @@ object Say {
         private set
     @Volatile private var sock: Socket? = null
 
+    /** 목소리 설정: voice = 폰 음성 이름 ("" = 기본), rate·pitch = 퍼센트 (100 = 보통) */
+    data class Style(val voice: String, val rate: Int, val pitch: Int)
+
+    /** 폰에 있는 한국어 목소리 이름들 (UI 스레드 아님에서 부름) */
+    fun koreanVoices(ctx: Context): List<String> {
+        val ready = CountDownLatch(1)
+        var ok = false
+        val tts = TextToSpeech(ctx.applicationContext) { st -> ok = st == TextToSpeech.SUCCESS; ready.countDown() }
+        return try {
+            if (!ready.await(10, TimeUnit.SECONDS) || !ok) emptyList()
+            else (tts.voices ?: emptySet())
+                .filter { it.locale.language == "ko" && !it.isNetworkConnectionRequired }
+                .map { it.name }.sorted()
+        } catch (_: Throwable) { emptyList() } finally { runCatching { tts.shutdown() } }
+    }
+
     /** onEnd(null) = 다 말함, onEnd("…") = 문제 (UI 스레드 아님) */
-    fun speak(ctx: Context, text: String, host: String, port: Int, onEnd: (String?) -> Unit) {
+    fun speak(ctx: Context, text: String, style: Style, host: String, port: Int, onEnd: (String?) -> Unit) {
         if (busy) return
         busy = true
         Thread {
             var err: String? = null
             try {
-                val pcm = synth(ctx.applicationContext, text)
+                val pcm = synth(ctx.applicationContext, text, style)
                 send(pcm, host, port)
             } catch (t: Throwable) {
                 err = t.message ?: t.javaClass.simpleName
@@ -50,7 +66,7 @@ object Say {
 
     // ── 글 → 8 kHz 소리 ──
 
-    private fun synth(ctx: Context, text: String): ShortArray {
+    private fun synth(ctx: Context, text: String, style: Style): ShortArray {
         val ready = CountDownLatch(1)
         var initOk = false
         val tts = TextToSpeech(ctx) { st -> initOk = st == TextToSpeech.SUCCESS; ready.countDown() }
@@ -59,6 +75,10 @@ object Say {
             val lang = tts.setLanguage(Locale.KOREAN)
             if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED)
                 throw IllegalStateException("폰에 한국어 음성이 없어요 (설정 → 텍스트 음성 변환에서 받기)")
+            if (style.voice.isNotEmpty())
+                tts.voices?.firstOrNull { it.name == style.voice }?.let { tts.voice = it }
+            tts.setSpeechRate(style.rate / 100f)
+            tts.setPitch(style.pitch / 100f)
             val out = File(ctx.cacheDir, "say.wav").apply { delete() }
             val done = CountDownLatch(1)
             var ok = false

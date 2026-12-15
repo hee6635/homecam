@@ -579,6 +579,45 @@ class MainActivity : Activity() {
             box.addView(this)
         }
         val status = TextView(this).apply { setTextColor(0xFF8A97A8.toInt()); setPadding(0, pad / 4, 0, pad / 4); box.addView(this) }
+        // 목소리 고르기 (폰에 있는 한국어 목소리), 속도·높낮이
+        box.addView(TextView(this).apply { text = "목소리"; setPadding(0, pad / 2, 0, 0) })
+        val voiceSpin = android.widget.Spinner(this).apply { box.addView(this) }
+        var voiceNames = listOf("")
+        var voicesLoaded = false                     // 불러오기 전 '기본' 선택이 저장된 값을 덮지 않게
+        fun setVoices(names: List<String>) {
+            voiceNames = listOf("") + names
+            val labels = listOf("기본") + names.mapIndexed { i, n ->
+                val tag = Regex("x-([a-z]+)").find(n)?.groupValues?.get(1)
+                "목소리 ${i + 1}" + (tag?.let { " ($it)" } ?: "")
+            }
+            voiceSpin.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
+            voiceSpin.setSelection(voiceNames.indexOf(prefs.sayVoice).coerceAtLeast(0))
+        }
+        setVoices(emptyList())
+        Thread { val v = Say.koreanVoices(this); ui.post { setVoices(v); voicesLoaded = true } }.start()
+        voiceSpin.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                if (voicesLoaded && pos in voiceNames.indices) prefs.sayVoice = voiceNames[pos]
+            }
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
+        fun slider(label: String, low: String, high: String, value: Int, save: (Int) -> Unit) {
+            val tv = TextView(this).apply { setPadding(0, pad / 2, 0, 0); box.addView(this) }
+            fun show(v: Int) { tv.text = "$label  ${when { v < 90 -> low; v > 110 -> high; else -> "보통" }} ($v%)" }
+            show(value)
+            box.addView(android.widget.SeekBar(this).apply {
+                max = 100                                   // 50 ~ 150 %
+                progress = value - 50
+                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: android.widget.SeekBar?, p: Int, user: Boolean) { show(p + 50); save(p + 50) }
+                    override fun onStartTrackingTouch(s: android.widget.SeekBar?) {}
+                    override fun onStopTrackingTouch(s: android.widget.SeekBar?) {}
+                })
+            })
+        }
+        slider("속도", "느리게", "빠르게", prefs.sayRate) { prefs.sayRate = it }
+        slider("높낮이", "낮게", "높게", prefs.sayPitch) { prefs.sayPitch = it }
+
         box.addView(TextView(this).apply { text = "자주 쓰는 말 (누르면 바로 방송)"; setPadding(0, pad / 2, 0, pad / 4) })
         val chips = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; box.addView(this) }
 
@@ -612,7 +651,8 @@ class MainActivity : Activity() {
             if (Talk.active) { status.text = "양방향 대화 중에는 쓸 수 없어요"; return }
             status.text = "말하는 중…"
             prefs.sayRecent = listOf(t) + prefs.sayRecent.filter { it != t }
-            Say.speak(applicationContext, t, prefs.linkHost, prefs.linkTalkPort) { err ->
+            val style = Say.Style(prefs.sayVoice, prefs.sayRate, prefs.sayPitch)
+            Say.speak(applicationContext, t, style, prefs.linkHost, prefs.linkTalkPort) { err ->
                 ui.post {
                     status.text = if (err == null) "✅ 말했어요" else "❌ $err"
                     if (dlg.isShowing) fillChips()

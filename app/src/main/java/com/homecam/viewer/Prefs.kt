@@ -61,6 +61,17 @@ class Prefs(context: Context) {
         get() = sp.getString("sayRecent", "")!!.split('\n').filter { it.isNotBlank() }
         set(v) = sp.edit().putString("sayRecent", v.take(6).joinToString("\n")).apply()
 
+    /** 음성 방송 목소리 (폰 음성 이름, "" = 기본), 속도·높낮이 (100 = 보통) */
+    var sayVoice: String
+        get() = sp.getString("sayVoice", "")!!
+        set(v) = sp.edit().putString("sayVoice", v).apply()
+    var sayRate: Int
+        get() = sp.getInt("sayRate", 85)
+        set(v) = sp.edit().putInt("sayRate", v).apply()
+    var sayPitch: Int
+        get() = sp.getInt("sayPitch", 90)
+        set(v) = sp.edit().putInt("sayPitch", v).apply()
+
     /** 절전 모드: 실시간 화면에서도 폰 설정대로 화면이 꺼짐 (꺼지면 영상도 멈춤) */
     var powerSave: Boolean
         get() = sp.getBoolean("powerSave", false)
