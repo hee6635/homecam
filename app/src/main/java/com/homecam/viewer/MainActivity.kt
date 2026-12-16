@@ -626,10 +626,11 @@ class MainActivity : Activity() {
         var voiceNames = listOf("")
         var voicesLoaded = false                     // 불러오기 전 '기본' 선택이 저장된 값을 덮지 않게
         fun setVoices(names: List<String>) {
-            voiceNames = listOf("") + names
-            val labels = listOf("기본") + names.mapIndexed { i, n ->
+            // 홈어시스턴트 목소리 (Edge 등) 먼저, 그다음 폰 목소리
+            voiceNames = Say.haVoices.map { it.second } + listOf("") + names
+            val labels = Say.haVoices.map { it.first } + listOf("폰 기본 목소리") + names.mapIndexed { i, n ->
                 val tag = Regex("x-([a-z]+)").find(n)?.groupValues?.get(1)
-                "목소리 ${i + 1}" + (tag?.let { " ($it)" } ?: "")
+                "폰 목소리 ${i + 1}" + (tag?.let { " ($it)" } ?: "")
             }
             voiceSpin.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
             voiceSpin.setSelection(voiceNames.indexOf(prefs.sayVoice).coerceAtLeast(0))
@@ -724,7 +725,7 @@ class MainActivity : Activity() {
             status.text = "말하는 중…"
             prefs.sayRecent = listOf(t) + prefs.sayRecent.filter { it != t }
             val style = Say.Style(prefs.sayVoice, prefs.sayRate, prefs.sayPitch)
-            Say.speak(applicationContext, t, style, prefs.linkHost, prefs.linkTalkPort) { err ->
+            Say.speak(applicationContext, t, style, prefs, prefs.linkHost, prefs.linkTalkPort) { err ->
                 ui.post {
                     status.text = if (err == null) "✅ 말했어요" else "❌ $err"
                     if (dlg.isShowing) fillChips()
