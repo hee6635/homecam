@@ -51,6 +51,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("useMain", false)
         set(v) = sp.edit().putBoolean("useMain", v).apply()
 
+    /** 카메라 화질 단계 (0~3, 카메라 cam.cgi "vq"), 버튼 글자용으로 마지막에 본 값 */
+    var camVq: Int
+        get() = sp.getInt("camVq", 0)
+        set(v) = sp.edit().putInt("camVq", v).apply()
+
     /** true = 카메라 마이크 소리 재생, false = 소리 끔 (영상만) */
     var soundOn: Boolean
         get() = sp.getBoolean("soundOn", true)

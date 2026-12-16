@@ -134,11 +134,7 @@ class MainActivity : Activity() {
             camCall("home") { if (it == null) { toast("카메라에 못 보냈어요"); showHomeChip(true) } }
         }
 
-        btnStream.setOnClickListener {
-            prefs.useMain = !prefs.useMain
-            updateStreamLabel()
-            restartPlayback()
-        }
+        btnStream.setOnClickListener { showStreamMenu() }
         btnSound.setOnClickListener {
             prefs.soundOn = !prefs.soundOn
             updateSoundLabel()
@@ -996,10 +992,62 @@ class MainActivity : Activity() {
         findViewById<ImageButton>(R.id.barSound).setImageResource(if (prefs.soundOn) R.drawable.ic_volume_up else R.drawable.ic_volume_off)
     }
 
+    /** 화질 이름: 0 = 빠름(360p 보조 화면), 1~4 = 1080p 카메라 화질 단계 0~3 */
+    private val streamNames = listOf("빠름", "보통", "선명", "더 선명", "최고")
+
+    private fun streamChoice() = if (prefs.useMain) 1 + prefs.camVq.coerceIn(0, 3) else 0
+
     private fun updateStreamLabel() {
-        btnStream.text = if (prefs.useMain) "FHD 1080p" else "저지연"
-        findViewById<TextView>(R.id.barStream).text = if (prefs.useMain) "FHD" else "저지연"
+        val name = streamNames[streamChoice()]
+        btnStream.text = name
+        findViewById<TextView>(R.id.barStream).text = name
         if (::statusLine.isInitialized) updateStatusLine()
+    }
+
+    /** 화질 고르기. 1080p 단계는 카메라에 저장되고 (모든 폰·녹화에 같이 적용) 영상이 25초쯤 끊김 */
+    private fun showStreamMenu() {
+        val items = arrayOf(
+            "빠름 · 360p\n지연이 가장 적어요. 밖에서 볼 때 좋아요",
+            "보통 · 1080p\n카메라 원래 화질",
+            "선명 · 1080p\n데이터 약 3배, 지연 거의 없음",
+            "더 선명 · 1080p\n데이터 약 6배",
+            "최고 · 1080p\n데이터 약 9배, 1초쯤 늦을 수 있어요",
+        )
+        fun pick(dlgPick: Int, camVq: Int?) {
+            AlertDialog.Builder(this)
+                .setTitle("화질")
+                .setSingleChoiceItems(items, dlgPick) { d, which ->
+                    d.dismiss()
+                    if (which == 0) {
+                        if (prefs.useMain) { prefs.useMain = false; updateStreamLabel(); restartPlayback() }
+                        return@setSingleChoiceItems
+                    }
+                    val lv = which - 1
+                    val wasMain = prefs.useMain
+                    prefs.useMain = true
+                    if (camVq != null && lv != camVq) {
+                        camCall("vq=$lv") { st ->
+                            if (st == null) { toast("카메라에 못 보냈어요"); return@camCall }
+                            prefs.camVq = st.optInt("vq", lv)
+                            updateStreamLabel()
+                            toast("화질을 바꾸는 중이에요. 25초쯤 뒤 영상이 다시 나와요")
+                            // 카메라 영상 프로그램이 다시 켜진 뒤 새로 연결
+                            ui.postDelayed({ if (active) restartPlayback() }, 28_000)
+                        }
+                    } else if (camVq == null && lv != 1) {
+                        toast("카메라에 연결 안 돼서 화질 단계는 못 바꿨어요")
+                    }
+                    updateStreamLabel()
+                    if (!wasMain) restartPlayback()
+                }
+                .setNegativeButton("닫기", null)
+                .show()
+        }
+        camCall("") { st ->
+            val vq = st?.takeIf { it.has("vq") }?.optInt("vq")
+            if (vq != null) { prefs.camVq = vq; updateStreamLabel() }
+            pick(streamChoice(), vq)
+        }
     }
 
     // ───────────────────────── 조종 (PTZ) ─────────────────────────
@@ -1332,7 +1380,7 @@ class MainActivity : Activity() {
         val ledModes = listOf("off" to "끔", "orange" to "주황", "blue" to "파랑")
         val ledButtons = radios("카메라 LED", ledModes)
         box.addView(android.widget.Button(this).apply {
-            text = "카메라 화질 · 밝기 · 마이크 · 순찰  ›"
+            text = "카메라 밝기 · 마이크 · 순찰  ›"
             isAllCaps = false
             setOnClickListener { showCamExtras() }
         })
@@ -1444,13 +1492,7 @@ class MainActivity : Activity() {
         fun title(t: String) = TextView(this).apply { text = t; setPadding(0, pad, 0, 0); box.addView(this) }
         val status = note("카메라에서 불러오는 중…")
 
-        // 화질
-        title("화질")
-        val vqLabels = listOf("기본 (샤오미 그대로)", "선명하게 (데이터 약 3배)", "아주 선명하게 (데이터 더 많이)")
-        val vqGroup = RadioGroup(this)
-        val vqButtons = vqLabels.map { RadioButton(this).apply { text = it; id = View.generateViewId(); isEnabled = false; vqGroup.addView(this) } }
-        box.addView(vqGroup)
-        note("바꾸면 영상이 25초쯤 끊겼다가 다시 나와요")
+        note("화질은 영상 위 화질 버튼(빠름·보통·선명…)에서 골라요")
 
         // 밝기·명암: -1 = 카메라 기본, 그 외 0~100 (50 = 보통)
         fun levelBar(name: String): Pair<CheckBox, android.widget.SeekBar> {
@@ -1503,11 +1545,6 @@ class MainActivity : Activity() {
         brBar.setOnSeekBarChangeListener(seekDone); ctBar.setOnSeekBarChangeListener(seekDone); micBar.setOnSeekBarChangeListener(seekDone)
         brOn.setOnCheckedChangeListener { _, _ -> sendImg() }
         ctOn.setOnCheckedChangeListener { _, _ -> sendImg() }
-        vqGroup.setOnCheckedChangeListener { _, id ->
-            if (loading) return@setOnCheckedChangeListener
-            val lv = vqButtons.indexOfFirst { it.id == id }
-            if (lv >= 0) send("vq=$lv", "화질을 바꿨어요. 25초쯤 뒤 영상이 다시 나와요")
-        }
         patrolBtn.setOnClickListener {
             if (patrolBtn.tag == true) { send("patrol=stop", "순찰을 멈췄어요") { showPatrol(false) }; return@setOnClickListener }
             val sec = patrolSec.text.toString().toIntOrNull()?.coerceIn(5, 3600) ?: 30
@@ -1522,8 +1559,6 @@ class MainActivity : Activity() {
             if (st == null) { status.text = "카메라에 연결 안 됨"; return@camCall }
             if (!st.has("vq")) { status.text = "카메라 프로그램이 예전 버전이에요"; return@camCall }
             status.text = "바꾸는 즉시 카메라에 적용돼요"
-            vqButtons.forEach { it.isEnabled = true }
-            vqButtons[st.optInt("vq").coerceIn(0, 2)].isChecked = true
             val img = st.optJSONArray("img")
             val b = img?.optInt(0, -1) ?: -1
             val c = img?.optInt(1, -1) ?: -1
@@ -1539,7 +1574,7 @@ class MainActivity : Activity() {
         }
 
         AlertDialog.Builder(this)
-            .setTitle("카메라 화질 · 밝기 · 마이크 · 순찰")
+            .setTitle("카메라 밝기 · 마이크 · 순찰")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("닫기", null)
             .show()

@@ -303,7 +303,7 @@ int MI_OSD_CreateYuvWidget(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a
 
 /* ───────────── picture quality, picture tuning, microphone ───────────── */
 /* Files (one line of ints each; written by cam.cgi), checked once a second from the OSD tick:
- *   /mnt/data/etc/vq       0..2   encoder quality: 0 = Xiaomi's (min QP I 24 / P 32), 1 and 2 let
+ *   /mnt/data/etc/vq       0..3   encoder quality: 0 = Xiaomi's (min QP I 24 / P 32), 1 and 2 let
  *                                 the encoder use lower QPs (sharper) and a higher bitrate ceiling;
  *                                 read when fetch_av creates the channels
  *   /mnt/data/etc/img      B C    brightness, contrast 0..100, -1 = Xiaomi's
@@ -377,8 +377,12 @@ static int read_vq(void)
     int lv = 0;
     FILE *f = fopen("/mnt/data/etc/vq", "r");
     if (f) { if (fscanf(f, "%d", &lv) != 1) lv = 0; fclose(f); }
-    return lv < 0 ? 0 : lv > 2 ? 2 : lv;
+    return lv < 0 ? 0 : lv > 3 ? 3 : lv;
 }
+
+/* per level: min I QP, min P QP, bitrate ceiling in eighths of Xiaomi's (2 Mbps main / 500 kbps sub).
+ * Measured main stream: 0 about 0.33 Mbps, 1 about 1 Mbps, 3 about 3 Mbps (at its ceiling, ~1 s lag) */
+static const u32 g_vq[4][3] = { { 24, 32, 8 }, { 22, 27, 10 }, { 21, 25, 9 }, { 20, 24, 12 } };
 
 int MI_VENC_CreateChn(u32 chn, void *attr)
 {
@@ -392,9 +396,9 @@ int MI_VENC_CreateChn(u32 chn, void *attr)
     if (lv && a && a[12] >= 100000 && a[12] <= 8000000 && a[13] == 48 && a[14] == 24 && a[15] == 48 && a[16] == 32) {
         static u32 copy[64];
         memcpy(copy, a, sizeof copy);
-        copy[12] = a[12] * (4 + lv) / 4;
-        copy[14] = 24 - 2 * lv;
-        copy[16] = 32 - (lv == 2 ? 8 : 5);
+        copy[12] = a[12] * g_vq[lv][2] / 8;
+        copy[14] = g_vq[lv][0];
+        copy[16] = g_vq[lv][1];
         FILE *log = fopen("/tmp/vq.log", "a");
         if (log) { fprintf(log, "create chn %u level %d: max %u kbps, min QP I %u P %u\n", chn, lv, copy[12] / 1000, copy[14], copy[16]); fclose(log); }
         return real(chn, copy);

@@ -3,7 +3,7 @@
 #   ?home  ?savehome  ?savesleep  ?gosleeppos  ?goto=H,V  ?sleep  ?wake  ?led=off|on|orange|blue  ?idle=none|home|park|sleep&delay=SEC
 #   ?pgo=ID ?psave=ID ?pdel=ID ?pren=ID,HEXNAME ?padd=HEXNAME   ?ipos=ID|none&istop=0|1&delay=SEC
 #   ?vol=0..10  speaker volume (libosdhook applies it in fetch_av; 6 = Xiaomi's -7 dB)
-#   ?vq=0..2  picture quality   ?mic=0..10 (5 = Xiaomi's)   ?img=B,C brightness, contrast (0..100, -1 = Xiaomi's)
+#   ?vq=0..3  picture quality (0 Xiaomi's ... 3 sharpest)   ?mic=0..10 (5 = Xiaomi's)   ?img=B,C brightness, contrast (0..100, -1 = Xiaomi's)
 #   ?patrol=SECONDS|stop  visit the presets in turn
 CTL=/mnt/data/bin/camctl.sh
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
@@ -32,7 +32,7 @@ for kv in $QUERY_STRING; do
         delay)    DELAY=$val ;;
         vol)      case "$val" in [0-9]|10) echo "$val" > /mnt/data/etc/spk_vol ;; esac ;;
         vq)       # read when fetch_av starts: restart it (video is back after about 25 s)
-                  case "$val" in [0-2])
+                  case "$val" in [0-3])
                       old=0; [ -f /mnt/data/etc/vq ] && read old < /mnt/data/etc/vq
                       if [ "$val" != "$old" ]; then
                           echo "$val" > /mnt/data/etc/vq
