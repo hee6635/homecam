@@ -228,19 +228,19 @@ static int send_msg(const void *p, int n)
 
 static void sleep_us(long us) { struct timespec t = {us / 1000000, (us % 1000000) * 1000}; nanosleep(&t, NULL); }
 
-/* test tone: 2 s of 440 Hz, 8 kHz G.711 A-law (what the speaker plays: 1 byte per sample),
+/* test tone: 2 s of 440 Hz, G.711 A-law at the speaker rate `rate` (1 byte per sample),
  * `chunk` bytes per message, the first `pre` messages at once, the rest in real time */
-static void tone(int chunk, int pre, int pcm)
+static void tone(int chunk, int pre, int pcm, int rate)
 {
     static uint8_t buf[16384];
     if (chunk > (int)sizeof buf) chunk = sizeof buf;
     int k = 0;
-    long period = (pcm ? 62.5 : 125.0) * chunk;       /* µs: 8000 samples per second */
+    long period = (long)((pcm ? 0.5 : 1.0) * chunk * 1000000.0 / rate);   /* µs per message */
     int frames = (int)(2000000L / period);
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
     for (int f = 0; f < frames; f++) {
-        if (pcm) for (int i = 0; i < chunk / 2; i++, k++) ((int16_t *)buf)[i] = (int16_t)(9000 * sin(2 * M_PI * 440 * k / 8000.0));
-        else for (int i = 0; i < chunk; i++, k++) buf[i] = alaw((int16_t)(9000 * sin(2 * M_PI * 440 * k / 8000.0)));
+        if (pcm) for (int i = 0; i < chunk / 2; i++, k++) ((int16_t *)buf)[i] = (int16_t)(9000 * sin(2 * M_PI * 440 * k / (double)rate));
+        else for (int i = 0; i < chunk; i++, k++) buf[i] = alaw((int16_t)(9000 * sin(2 * M_PI * 440 * k / (double)rate)));
         send_msg(buf, chunk);
         if (f >= pre) {
             long due = (long)(f + 1 - pre) * period;
@@ -260,12 +260,14 @@ static void tone(int chunk, int pre, int pcm)
  *   aec=on|off     fetch_av's echo canceller while talking (off needs libosdhook /tmp/noaec)
  *   max_ahead=MS   most audio queued at the speaker; more is dropped so delay cannot grow
  *   echo_gain=P    mic sent back while the speaker plays the talker (percent; 100 = off)
- *   echo_tail=MS   ... and this long after (room echo, speaker latency) */
-struct conf { int alaw, chunk, pre, gain, aec, max_ahead, echo_gain, echo_tail; };
+ *   echo_tail=MS   ... and this long after (room echo, speaker latency)
+ *   rate=8000|16000  the speaker's sample rate (16000 needs the patched libboardav: AO at 16 kHz;
+ *                  the mic stays 8 kHz). 8 kHz talkers are doubled up, 16 kHz ones ("P16K") as is */
+struct conf { int alaw, chunk, pre, gain, aec, max_ahead, echo_gain, echo_tail, rate; };
 
 static void read_conf(struct conf *c)
 {
-    c->alaw = 0; c->chunk = 2048; c->pre = 2; c->gain = 100; c->aec = 1; c->max_ahead = 500; c->echo_gain = 5; c->echo_tail = 400;
+    c->alaw = 0; c->chunk = 2048; c->pre = 2; c->gain = 100; c->aec = 1; c->max_ahead = 500; c->echo_gain = 5; c->echo_tail = 400; c->rate = 8000;
     FILE *f = fopen("/mnt/data/etc/talk.conf", "r");
     if (!f) return;
     char line[128];
@@ -281,6 +283,7 @@ static void read_conf(struct conf *c)
         else if (!strcmp(line, "max_ahead")) c->max_ahead = atoi(v);
         else if (!strcmp(line, "echo_gain")) c->echo_gain = atoi(v);
         else if (!strcmp(line, "echo_tail")) c->echo_tail = atoi(v);
+        else if (!strcmp(line, "rate")) c->rate = atoi(v) == 16000 ? 16000 : 8000;
     }
     fclose(f);
     if (c->chunk < 64) c->chunk = 64;
@@ -321,11 +324,12 @@ static void *player(void *arg)
 {
     (void)arg;
     const struct conf *cf = &g_jb.cf;
-    int bps = cf->alaw ? 1 : 2, chunk = cf->chunk, samples = chunk / bps;
-    double period = samples / 8.0;
+    int bps = cf->alaw ? 1 : 2, chunk = cf->chunk, samples = chunk / bps;   /* speaker samples */
+    int app = samples * 8000 / cf->rate;            /* the same, in the talker's 8 kHz samples */
+    double period = samples * 1000.0 / cf->rate;
     static uint8_t msg[16384], sil[16384];
     memset(sil, cf->alaw ? 0xd5 : 0, sizeof sil);
-    int target = chunk * (cf->pre + 1), maxlen = target + cf->max_ahead * 8 * bps;
+    int target = chunk * (cf->pre + 1), maxlen = target + cf->max_ahead * (cf->rate / 1000) * bps;
     if (maxlen > (int)sizeof g_jb.buf) maxlen = sizeof g_jb.buf;
     int started = 0;
     /* the speaker's clock runs a little faster than ours: start its queue with extra silence
@@ -339,18 +343,18 @@ static void *player(void *arg)
         const uint8_t *p = sil;
         pthread_mutex_lock(&g_jb.m);
         while (g_jb.len > maxlen) {                 /* fell behind: drop the oldest, keep the delay */
-            memmove(g_jb.buf, g_jb.buf + chunk, g_jb.len - chunk); g_jb.len -= chunk; g_jb.idx += samples; g_jb.dropped++;
+            memmove(g_jb.buf, g_jb.buf + chunk, g_jb.len - chunk); g_jb.len -= chunk; g_jb.idx += app; g_jb.dropped++;
         }
         if (!started && g_jb.len >= target) started = 1;
         if (started && g_jb.len >= chunk) {
             memcpy(msg, g_jb.buf, chunk);
             memmove(g_jb.buf, g_jb.buf + chunk, g_jb.len - chunk); g_jb.len -= chunk;
-            idx = g_jb.idx; g_jb.idx += samples; p = msg; g_jb.played++;
+            idx = g_jb.idx; g_jb.idx += app; p = msg; g_jb.played++;
         } else { if (started) g_jb.under++; started = 0; g_jb.silent++; }
         pthread_mutex_unlock(&g_jb.m);
         send_msg(p, chunk);
         unsigned n = g_play_n;
-        g_play[n % 128] = (struct played){ idx, due, samples };
+        g_play[n % 128] = (struct played){ idx, due, app };
         g_play_n = n + 1;
     }
     return NULL;
@@ -375,17 +379,25 @@ static void talk(int c)
     int16_t in[512];
     int carry = 0;                                  /* odd byte left from the last read */
     uint8_t *inb = (uint8_t *)in;
-    /* the app may start with "ALW1": then it sends A-law (half the data, for slow links) */
-    int in_alaw = 0;
+    /* the app may start with "ALW1": then it sends A-law (half the data, for slow links);
+     * "P16K": PCM16 at 16 kHz (voice broadcast / music, for the 16 kHz speaker) */
+    int in_alaw = 0, in_rate = 8000;
     {
         uint8_t hdr[4]; int got = 0;
         while (got < 4) { int r = (int)recv(c, hdr + got, 4 - got, MSG_PEEK); if (r <= 0) break; got = r; if (got < 4) sleep_us(5000); }
         if (got == 4 && (!memcmp(hdr, "ALW1", 4) || !memcmp(hdr, "ALW2", 4))) {
             recv(c, hdr, 4, 0); in_alaw = 1;
             if (hdr[3] == '2') { g_tagged = 1; g_echo_gain = 100; }   /* the app cancels the echo itself */
+        } else if (got == 4 && !memcmp(hdr, "P16K", 4)) {
+            recv(c, hdr, 4, 0); in_rate = 16000;
         }
     }
-    tlog("input: %s%s", in_alaw ? "A-law" : "PCM16", g_tagged ? ", app cancels echo" : "");
+    /* to the speaker rate: 8 kHz in, 16 kHz out = each sample doubled (halfway + itself);
+     * 16 kHz in, 8 kHz out = pairs averaged */
+    int up = cf.rate > in_rate, down = in_rate > cf.rate;
+    int16_t prev = 0, half = 0; int half_have = 0;
+    long in_samples = 0;
+    tlog("input: %s %d Hz, speaker %d Hz%s", in_alaw ? "A-law" : "PCM16", in_rate, cf.rate, g_tagged ? ", app cancels echo" : "");
     long app_idx = 0, out_idx = 0;                 /* app samples received / first app sample in out[] */
     pthread_t pl; int steady = g_tagged && cf.chunk <= 16384;
     if (steady) {
@@ -394,7 +406,7 @@ static void talk(int c)
         pthread_create(&pl, NULL, player, NULL);
     }
     pthread_mutex_lock(&g_lock); g_client = c; g_mhave = 0; g_mc = 0; pthread_mutex_unlock(&g_lock);   /* mic goes back from now on */
-    static int16_t dec[1024];
+    static int16_t dec[1024], rs[2048];
     for (;;) {
         int r = (int)recv(c, inb + carry, sizeof in - carry, 0);
         if (r <= 0) break;
@@ -412,21 +424,28 @@ static void talk(int c)
             src = in;
             app_idx += n;
         }
-        for (int i = 0; i < n; i++) {
-            long v = (long)src[i] * cf.gain / 100;
+        in_samples += n;
+        int m = 0;
+        if (up) for (int i = 0; i < n; i++) { rs[m++] = (int16_t)((prev + src[i]) / 2); rs[m++] = src[i]; prev = src[i]; }
+        else if (down) for (int i = 0; i < n; i++) {
+            if (half_have) { rs[m++] = (int16_t)((half + src[i]) / 2); half_have = 0; } else { half = src[i]; half_have = 1; }
+        }
+        else { memcpy(rs, src, n * sizeof *src); m = n; }
+        if (!in_alaw && carry) inb[0] = inb[n * 2];     /* before rs/out reuse: keep the odd byte */
+        for (int i = 0; i < m; i++) {
+            long v = (long)rs[i] * cf.gain / 100;
             if (v > 32767) v = 32767;
             if (v < -32768) v = -32768;
             if (v > peak) peak = v; else if (-v > peak) peak = -v;
             if (cf.alaw) out[olen++] = alaw((int16_t)v);
             else { out[olen++] = (uint8_t)(v & 0xff); out[olen++] = (uint8_t)((v >> 8) & 0xff); }
         }
-        if (!in_alaw && carry) inb[0] = inb[n * 2];
         if (steady) {                                /* the player thread takes it from here */
             pthread_mutex_lock(&g_jb.m);
             if (g_jb.len + olen > (int)sizeof g_jb.buf) {   /* cannot happen with max_ahead; be safe */
                 int drop = g_jb.len + olen - (int)sizeof g_jb.buf;
                 drop = (drop + cf.chunk - 1) / cf.chunk * cf.chunk; if (drop > g_jb.len) drop = g_jb.len;
-                memmove(g_jb.buf, g_jb.buf + drop, g_jb.len - drop); g_jb.len -= drop; g_jb.idx += cf.alaw ? drop : drop / 2;
+                memmove(g_jb.buf, g_jb.buf + drop, g_jb.len - drop); g_jb.len -= drop; g_jb.idx += (cf.alaw ? drop : drop / 2) * 8000L / cf.rate;
             }
             memcpy(g_jb.buf + g_jb.len, out, olen); g_jb.len += olen;
             pthread_mutex_unlock(&g_jb.m);
@@ -436,7 +455,7 @@ static void talk(int c)
         if (!started && olen >= cf.chunk * (cf.pre + 1)) started = 1;
         int sent = 0;
         while (started && olen - sent >= cf.chunk) {
-            /* the speaker plays 8000 samples a second: keep track of where its queue ends and
+            /* the speaker plays cf.rate samples a second: keep track of where its queue ends and
              * never let it run more than max_ahead ms ahead (a slow speaker must not add delay
              * that keeps growing). Pure silence is not sent at all, so the queue drains. */
             long now = now_ms();
@@ -454,7 +473,7 @@ static void talk(int c)
                     g_play[k % 128] = (struct played){ out_idx + (cf.alaw ? sent : sent / 2), (double)q_end, samples };
                     g_play_n = k + 1;
                 }
-                q_end += samples / 8;
+                q_end += samples * 1000L / cf.rate;
                 g_spk_end = q_end;
                 msgs++;
                 if (q_end - now > max_q) max_q = q_end - now;
@@ -474,8 +493,9 @@ static void talk(int c)
     if (olen > 0 && started) { send_msg(out, olen); msgs++; }
     unlink("/tmp/talking");
     sleep_us(300000);
+    (void)in_bytes;
     tlog("talker gone: %.1f s of voice, %lu messages, %lu quiet skipped, %lu dropped (ahead), max queue %ld ms, peak %ld, camera mic %.0f before, %.0f while talking",
-         in_bytes / 16000.0, msgs, skipped_quiet, dropped, max_q, peak, quiet, mic_level());
+         in_samples / (double)in_rate, msgs, skipped_quiet, dropped, max_q, peak, quiet, mic_level());
 }
 
 int main(int argc, char **argv)
@@ -500,7 +520,8 @@ int main(int argc, char **argv)
         g_dump = fopen("/tmp/mic.raw", "w");
         sleep_us(300000); mic_level(); sleep_us(1000000);
         double quiet = mic_level();
-        tone(chunk, pre, pcm);
+        struct conf tc; read_conf(&tc);
+        tone(chunk, pre, pcm, tc.rate);
         double during = mic_level();
         sleep_us(500000);
         LOG("mic level: quiet %.0f, during tone %.0f", quiet, during);
