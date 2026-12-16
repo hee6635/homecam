@@ -146,10 +146,24 @@ object Say {
             val src = FloatArray(minOf(frames, maxSec.toLong() * rate).toInt())
             var p = 0
             for (f in monoList) { val n = minOf(f.size, src.size - p); if (n <= 0) break; System.arraycopy(f, 0, src, p, n); p += n }
+            // 진단: 원본 1초마다의 소리 크기 (RMS)
+            val secs = StringBuilder(" srcRms=")
+            run {
+                var k = 0
+                while (k < src.size) {
+                    val e = minOf(src.size, k + rate); var s = 0.0
+                    for (j in k until e) s += src[j].toDouble() * src[j]
+                    secs.append(Math.sqrt(s / (e - k)).toInt()).append(',')
+                    k = e
+                }
+            }
             val out = to8k(src, rate)
             // 끝은 1초 동안 서서히 줄여서 뚝 끊기지 않게
             val fade = minOf(out.size, RATE)
             for (k in 0 until fade) { val i = out.size - fade + k; out[i] = (out[i] * (fade - k) / fade).toShort() }
+            var op = 0; var nz = 0
+            for (v in out) { val a = abs(v.toInt()); if (a > op) op = a; if (a > 16) nz++ }
+            lastStats += "$secs outN=${out.size} outPeak=$op outLoud=$nz"
             return out
         } finally {
             runCatching { codec?.stop() }
@@ -289,6 +303,7 @@ object Say {
                 if (wait > 0) Thread.sleep(wait)
             }
             out.flush()
+            lastStats += " sent=$i/${pcm.size} in ${System.currentTimeMillis() - t0} ms stopped=$stopped"
             Thread.sleep(LEAD_MS + 600)        // 마지막 말이 다 나올 때까지
         } finally {
             runCatching { s.close() }
