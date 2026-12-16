@@ -145,7 +145,12 @@ object Say {
             if (rawPeak < 1f) throw IllegalStateException("파일을 풀었는데 소리가 비어 있어요 ($mime)")
             val src = FloatArray(minOf(frames, maxSec.toLong() * rate).toInt())
             var p = 0
-            for (f in monoList) { val n = minOf(f.size, src.size - p); if (n <= 0) break; System.arraycopy(f, 0, src, p, n); p += n }
+            for (f in monoList) {
+                if (p >= src.size) break
+                if (f.isEmpty()) continue               // 빈 조각 (디코더가 처음에 자주 냄) 은 건너뜀
+                val n = minOf(f.size, src.size - p)
+                System.arraycopy(f, 0, src, p, n); p += n
+            }
             // 진단: 원본 1초마다의 소리 크기 (RMS)
             val secs = StringBuilder(" srcRms=")
             run {
