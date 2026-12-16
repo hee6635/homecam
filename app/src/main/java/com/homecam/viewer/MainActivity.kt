@@ -1331,6 +1331,11 @@ class MainActivity : Activity() {
         })
         val ledModes = listOf("off" to "끔", "orange" to "주황", "blue" to "파랑")
         val ledButtons = radios("카메라 LED", ledModes)
+        box.addView(android.widget.Button(this).apply {
+            text = "카메라 화질 · 밝기 · 마이크 · 순찰  ›"
+            isAllCaps = false
+            setOnClickListener { showCamExtras() }
+        })
         var camLoaded: JSONObject? = null
         camCall("") { st ->
             if (st == null) return@camCall
@@ -1423,6 +1428,121 @@ class MainActivity : Activity() {
             }
         }
         ui.postDelayed(tsTick, 1_000)
+    }
+
+    /**
+     * 카메라 쪽 추가 설정: 화질(인코더), 밝기·명암(영상 처리), 마이크 감도, 순찰.
+     * 바꾸는 즉시 카메라로 보냄 (cam.cgi ?vq ?img ?mic ?patrol). 화질은 영상 프로그램을 다시 켜서 25초쯤 끊김.
+     */
+    private fun showCamExtras() {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        fun note(t: String) = TextView(this).apply { text = t; setTextColor(0xFF8A97A8.toInt()); box.addView(this) }
+        fun title(t: String) = TextView(this).apply { text = t; setPadding(0, pad, 0, 0); box.addView(this) }
+        val status = note("카메라에서 불러오는 중…")
+
+        // 화질
+        title("화질")
+        val vqLabels = listOf("기본 (샤오미 그대로)", "선명하게 (데이터 약 3배)", "아주 선명하게 (데이터 더 많이)")
+        val vqGroup = RadioGroup(this)
+        val vqButtons = vqLabels.map { RadioButton(this).apply { text = it; id = View.generateViewId(); isEnabled = false; vqGroup.addView(this) } }
+        box.addView(vqGroup)
+        note("바꾸면 영상이 25초쯤 끊겼다가 다시 나와요")
+
+        // 밝기·명암: -1 = 카메라 기본, 그 외 0~100 (50 = 보통)
+        fun levelBar(name: String): Pair<CheckBox, android.widget.SeekBar> {
+            val on = CheckBox(this).apply { text = "$name 직접 조절"; isEnabled = false; box.addView(this) }
+            val bar = android.widget.SeekBar(this).apply { max = 100; progress = 50; isEnabled = false; box.addView(this) }
+            return on to bar
+        }
+        title("밝기 · 명암 (끄면 카메라가 알아서)")
+        val (brOn, brBar) = levelBar("밝기")
+        val (ctOn, ctBar) = levelBar("명암")
+
+        // 마이크
+        val micLabel = TextView(this).apply { setPadding(0, pad, 0, 0); box.addView(this) }
+        fun showMic(v: Int) { micLabel.text = "마이크 감도  $v / 10" + when { v == 5 -> " (원래)"; v >= 9 -> " (잡음도 커져요)"; else -> "" } }
+        val micBar = android.widget.SeekBar(this).apply { max = 10; progress = 5; isEnabled = false; box.addView(this) }
+        showMic(5)
+
+        // 순찰
+        title("순찰 (잠자기 위치를 뺀 프리셋을 차례로 돌기)")
+        val patrolSec = EditText(this).apply { setText("30"); inputType = InputType.TYPE_CLASS_NUMBER; hint = "한 곳에 머무는 초"; box.addView(this) }
+        note("한 곳에 머무는 시간(초, 5 이상). 조이스틱·프리셋·잠자기를 쓰면 순찰이 멈춰요")
+        val patrolBtn = android.widget.Button(this).apply { isAllCaps = false; isEnabled = false; box.addView(this) }
+
+        var loading = true
+        fun send(q: String, ok: String? = null, then: ((JSONObject) -> Unit)? = null) {
+            camCall(q) { st ->
+                if (st == null) { toast("카메라에 못 보냈어요"); return@camCall }
+                ok?.let { toast(it) }
+                then?.invoke(st)
+            }
+        }
+        fun sendImg() {
+            if (loading) return
+            val b = if (brOn.isChecked) brBar.progress else -1
+            val c = if (ctOn.isChecked) ctBar.progress else -1
+            brBar.isEnabled = brOn.isChecked; ctBar.isEnabled = ctOn.isChecked
+            send("img=$b,$c")
+        }
+        fun showPatrol(on: Boolean) {
+            patrolBtn.text = if (on) "순찰 멈추기" else "순찰 시작"
+            patrolBtn.tag = on
+        }
+        val seekDone = object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: android.widget.SeekBar?, p: Int, user: Boolean) { if (user && s === micBar) showMic(p) }
+            override fun onStartTrackingTouch(s: android.widget.SeekBar?) {}
+            override fun onStopTrackingTouch(s: android.widget.SeekBar?) {
+                if (s === micBar) send("mic=${micBar.progress}") else sendImg()
+            }
+        }
+        brBar.setOnSeekBarChangeListener(seekDone); ctBar.setOnSeekBarChangeListener(seekDone); micBar.setOnSeekBarChangeListener(seekDone)
+        brOn.setOnCheckedChangeListener { _, _ -> sendImg() }
+        ctOn.setOnCheckedChangeListener { _, _ -> sendImg() }
+        vqGroup.setOnCheckedChangeListener { _, id ->
+            if (loading) return@setOnCheckedChangeListener
+            val lv = vqButtons.indexOfFirst { it.id == id }
+            if (lv >= 0) send("vq=$lv", "화질을 바꿨어요. 25초쯤 뒤 영상이 다시 나와요")
+        }
+        patrolBtn.setOnClickListener {
+            if (patrolBtn.tag == true) { send("patrol=stop", "순찰을 멈췄어요") { showPatrol(false) }; return@setOnClickListener }
+            val sec = patrolSec.text.toString().toIntOrNull()?.coerceIn(5, 3600) ?: 30
+            send("patrol=$sec") { st ->
+                val on = st.optInt("patrol") == 1
+                showPatrol(on)
+                toast(if (on) "순찰을 시작했어요" else "프리셋이 2개 이상 있어야 해요 (잠자기 위치 빼고)")
+            }
+        }
+
+        camCall("") { st ->
+            if (st == null) { status.text = "카메라에 연결 안 됨"; return@camCall }
+            if (!st.has("vq")) { status.text = "카메라 프로그램이 예전 버전이에요"; return@camCall }
+            status.text = "바꾸는 즉시 카메라에 적용돼요"
+            vqButtons.forEach { it.isEnabled = true }
+            vqButtons[st.optInt("vq").coerceIn(0, 2)].isChecked = true
+            val img = st.optJSONArray("img")
+            val b = img?.optInt(0, -1) ?: -1
+            val c = img?.optInt(1, -1) ?: -1
+            brOn.isEnabled = true; ctOn.isEnabled = true
+            brOn.isChecked = b >= 0; ctOn.isChecked = c >= 0
+            if (b >= 0) brBar.progress = b
+            if (c >= 0) ctBar.progress = c
+            brBar.isEnabled = b >= 0; ctBar.isEnabled = c >= 0
+            val m = st.optInt("mic", 5).coerceIn(0, 10)
+            micBar.progress = m; micBar.isEnabled = true; showMic(m)
+            patrolBtn.isEnabled = true; showPatrol(st.optInt("patrol") == 1)
+            loading = false
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("카메라 화질 · 밝기 · 마이크 · 순찰")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("닫기", null)
+            .show()
     }
 
     /**
