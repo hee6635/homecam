@@ -322,6 +322,7 @@ static int g_mic_def = 1000;                     /* value fetch_av set, 1000 = n
 static volatile int g_isp_reapply;
 
 static void *mi(const char *name) { return dlsym(RTLD_DEFAULT, name); }
+static void dump_rc(FILE *f);
 
 static int file_ints(const char *path, time_t *mt, int *v, int n)
 {
