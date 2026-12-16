@@ -11,7 +11,9 @@
  * - Slow TCP viewers drop whole frames up to the next IDR instead of building lag.
  *
  * Camera libraries (libev, libshbf, libshbfev) are loaded with dlopen at run time.
- * Audio: the microphone (G.711 A-law, 8 kHz) is offered as a second track (PCMA, PT 8).
+ * Audio: the microphone (G.711 A-law) is offered as a second track: PCMA/8000 (PT 8), or
+ * PCMA/16000 (PT 97) when the patched libboardav runs the mic at 16 kHz (camera/ao16.md).
+ * The rate is measured from the frames themselves (g_arate), so either library works.
  * Usage: camrtsp [-p port] [-v] [-n]  (-n: no audio)   URLs: rtsp://cam:port/mainstream, /substream
  */
 #define _GNU_SOURCE
@@ -42,6 +44,7 @@
 
 static int g_verbose = 0;
 static int g_audio = 1;      /* offer the microphone track (-n disables) */
+static volatile int g_arate = 8000;   /* microphone sample rate, measured in on_audio */
 #define LOG(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
 #define DBG(...) do { if (g_verbose) LOG(__VA_ARGS__); } while (0)
 
@@ -252,10 +255,10 @@ static int send_nal(struct client *c, const uint8_t *nal, int len, uint32_t ts, 
     return 0;
 }
 
-/* RTP clock for a track from the monotonic clock: 90 kHz video, 8 kHz audio */
+/* RTP clock for a track from the monotonic clock: 90 kHz video, the mic rate for audio */
 static uint32_t rtp_clock(int ti, uint64_t us)
 {
-    return ti == TRACK_VIDEO ? (uint32_t)(us * 9 / 100) : (uint32_t)(us * 8 / 1000);
+    return ti == TRACK_VIDEO ? (uint32_t)(us * 9 / 100) : (uint32_t)(us * (uint64_t)g_arate / 1000000);
 }
 
 static void send_rtcp_sr(struct client *c, int ti)
@@ -425,9 +428,25 @@ static int on_video(int *user, void *buf)
     return 0;
 }
 
-/* microphone: G.711 A-law 8 kHz mono, 320-byte (40 ms) frames, capture time (µs) at +0x10 */
+/* microphone: G.711 A-law mono, 320-byte frames (40 ms at 8 kHz, 20 ms at 16 kHz), capture
+ * time (µs) at +0x10. The rate follows the frames: bytes per second of capture time over 2 s
+ * windows (frames come in bunches), snapped to 8000 or 16000 once two windows in a row agree
+ * (fetch_av may restart with the other library). */
 static unsigned long g_audio_frames;
 static struct capclock g_audio_clock;
+static void measure_arate(int len, uint32_t cap_us)
+{
+    static uint32_t t0; static long bytes; static int have, agree;
+    if (!have) { t0 = cap_us; bytes = 0; have = 1; return; }
+    bytes += len;
+    uint32_t dt = cap_us - t0;
+    if (dt > 10000000) { t0 = cap_us; bytes = 0; agree = 0; return; }   /* a gap or a restart */
+    if (dt < 2000000) return;
+    int cand = (uint64_t)bytes * 1000000 / dt > 12000 ? 16000 : 8000;
+    t0 = cap_us; bytes = 0;
+    if (cand == g_arate) { agree = 0; return; }
+    if (++agree >= 2) { LOG("microphone rate %d -> %d Hz", g_arate, cand); g_arate = cand; agree = 0; }
+}
 static int on_audio(int *user, void *buf)
 {
     (void)user;
@@ -438,6 +457,7 @@ static int on_audio(int *user, void *buf)
     int len = size - HDR_SIZE;
     uint32_t cap_us;
     memcpy(&cap_us, (const uint8_t *)buf + 0x10, 4);
+    measure_arate(len, cap_us);
     uint64_t us = capclock_step(&g_audio_clock, cap_us);
     uint32_t ts = rtp_clock(TRACK_AUDIO, us);
     g_audio_frames++;
@@ -448,7 +468,7 @@ static int on_audio(int *user, void *buf)
         struct client *c = &g_clients[i];
         if (!c->used || c->dead || !c->playing || !c->tr[TRACK_AUDIO].setup) continue;
         if (c->tcp && c->olen + len + 32 > OBUF_MAX) continue;   /* backlogged: skip, never lag */
-        rtp_out(c, TRACK_AUDIO, 8, NULL, 0, data, len, ts, 0);
+        rtp_out(c, TRACK_AUDIO, g_arate == 16000 ? 97 : 8, NULL, 0, data, len, ts, 0);
         maybe_rtcp(c, TRACK_AUDIO);
         if (c->tcp) flush_client(c);
     }
@@ -572,7 +592,9 @@ static void handle_request(struct client *c, char *req)
                  "a=control:*\r\na=range:npt=0-\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H265/90000\r\n%s"
                  "a=control:track1\r\n%s",
                  rnd32() & 0xffff, inet_ntoa(me.sin_addr), fmtp,
-                 g_audio ? "m=audio 0 RTP/AVP 8\r\na=rtpmap:8 PCMA/8000/1\r\na=ptime:40\r\na=control:track2\r\n" : "");
+                 !g_audio ? "" : g_arate == 16000
+                     ? "m=audio 0 RTP/AVP 97\r\na=rtpmap:97 PCMA/16000/1\r\na=ptime:20\r\na=control:track2\r\n"
+                     : "m=audio 0 RTP/AVP 8\r\na=rtpmap:8 PCMA/8000/1\r\na=ptime:40\r\na=control:track2\r\n");
         snprintf(extra, sizeof extra, "Content-Base: %s/\r\nContent-Type: application/sdp\r\n", url);
         reply(c, cseq, "200 OK", extra, sdp);
     } else if (!strcmp(method, "SETUP")) {

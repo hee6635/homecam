@@ -216,7 +216,8 @@ static struct {
     struct bw vdata, adata;       /* sample payloads of the open fragment */
     struct vsample *vs; int nvs, cvs;
     struct asample *as; int nas, cas;
-    uint64_t a_next;              /* decode time (8 kHz) of the next audio sample */
+    uint64_t a_next;              /* decode time (mic rate) of the next audio sample */
+    int arate;                    /* mic rate this file was opened with (g_arate then) */
     long mvhd_dur_at, mehd_dur_at; /* file offsets patched with the duration on close */
     uint64_t last_us;             /* end of the last written fragment */
     int a_started;
@@ -246,7 +247,7 @@ static void write_init(void)
         box_close(&b, tkhd);
         int mdia = box_open(&b, "mdia");
         int mdhd = fbox_open(&b, "mdhd", 0, 0);
-        u32(&b, 0); u32(&b, 0); u32(&b, video ? 90000 : 8000); u32(&b, 0); u16(&b, 0x55c4); u16(&b, 0);
+        u32(&b, 0); u32(&b, 0); u32(&b, video ? 90000 : (uint32_t)W.arate); u32(&b, 0); u16(&b, 0x55c4); u16(&b, 0);
         box_close(&b, mdhd);
         int hdlr = fbox_open(&b, "hdlr", 0, 0);
         u32(&b, 0); str4(&b, video ? "vide" : "soun"); zeros(&b, 12); bytes(&b, video ? "Video" : "Sound", 6);
@@ -275,13 +276,14 @@ static void write_init(void)
             box_close(&b, hvc1);
         } else {
             int ase = box_open(&b, REC_PCM ? "fLaC" : "alaw");
-            zeros(&b, 6); u16(&b, 1); zeros(&b, 8); u16(&b, 1); u16(&b, 16); u16(&b, 0); u16(&b, 0); u32(&b, 8000u << 16);
-            if (REC_PCM) {   /* dfLa: one STREAMINFO block, 320-sample blocks, 8 kHz mono 16-bit */
+            uint32_t r = (uint32_t)W.arate;
+            zeros(&b, 6); u16(&b, 1); zeros(&b, 8); u16(&b, 1); u16(&b, 16); u16(&b, 0); u16(&b, 0); u32(&b, r << 16);
+            if (REC_PCM) {   /* dfLa: one STREAMINFO block, 320-sample blocks, mono 16-bit */
                 int dfla = fbox_open(&b, "dfLa", 0, 0);
                 u8(&b, 0x80); u8(&b, 0); u16(&b, 34);
                 u16(&b, 320); u16(&b, 320); u8(&b, 0); u16(&b, 0); u8(&b, 0); u16(&b, 0);
                 /* 20 bits rate, 3 bits channels-1, 5 bits bps-1, 36 bits total samples */
-                u8(&b, 8000 >> 12); u8(&b, (8000 >> 4) & 0xff); u8(&b, (8000 & 0xf) << 4 | 0 << 1 | (15 >> 4)); u8(&b, (15 & 0xf) << 4);
+                u8(&b, r >> 12); u8(&b, (r >> 4) & 0xff); u8(&b, (r & 0xf) << 4 | 0 << 1 | (15 >> 4)); u8(&b, (15 & 0xf) << 4);
                 zeros(&b, 4); zeros(&b, 16);
                 box_close(&b, dfla);
             }
@@ -386,6 +388,7 @@ static int open_file(time_t now)
     W.a_next = 0;
     W.a_started = 0;
     W.last_us = 0;
+    W.arate = g_arate;
     write_init();
     LOG("recorder: writing %s (%dx%d)", W.path, W.cfg.w, W.cfg.h);
     return 0;
@@ -425,7 +428,7 @@ static void add_video(const uint8_t *d, int n, int key, uint64_t us)
 static void add_audio(const uint8_t *d, int n, uint64_t us)
 {
     if (!REC_AUDIO || !W.fp || !W.nvs || us < W.t0) return;
-    if (!W.a_started) { W.a_next = (us - W.t0) * 8 / 1000; W.a_started = 1; }
+    if (!W.a_started) { W.a_next = (us - W.t0) * (uint64_t)W.arate / 1000000; W.a_started = 1; }
     if (W.nas == W.cas) { W.cas = W.cas ? W.cas * 2 : 64; W.as = realloc(W.as, W.cas * sizeof *W.as); }
     struct asample *s = &W.as[W.nas++];
     s->off = W.adata.n; s->us = us; s->dur = n;
@@ -434,7 +437,7 @@ static void add_audio(const uint8_t *d, int n, uint64_t us)
         uint8_t h[16];
         int k = 0;
         h[k++] = 0xff; h[k++] = 0xf8;                   /* sync, fixed block size */
-        h[k++] = 0x74;                                  /* block size: 16-bit field follows; rate 8 kHz */
+        h[k++] = W.arate == 16000 ? 0x75 : 0x74;        /* block size: 16-bit field follows; rate 16 / 8 kHz */
         h[k++] = 0x08;                                  /* mono, 16 bit */
         uint32_t fn = frame_no++ & 0x7fffffff;          /* UTF-8 style frame number */
         if (fn < 0x80) h[k++] = fn;

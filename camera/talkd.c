@@ -126,6 +126,25 @@ static volatile int g_echo_gain = 100, g_echo_tail = 400;
  * sent with what comes back, without guessing the network delay. */
 static volatile int g_tagged;
 static double g_mt0; static long g_mc; static volatile int g_mhave;   /* mic sample clock, reset per talker */
+/* rates: the mic (measured from its frames: 8000, or 16000 with the patched libboardav) and the
+ * talker (8000 for ALW1/ALW2/plain PCM apps, 16000 for ALW3). The mic goes back at the talker's
+ * rate, and play indexes count talker samples. */
+static volatile int g_mic_rate = 8000, g_app_rate = 8000;
+static void tlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void measure_mic_rate(int len, uint32_t cap_us)
+{
+    /* bytes per second of capture time over 2 s windows (frames come in bunches) */
+    static uint32_t t0; static long bytes; static int have, agree;
+    if (!have) { t0 = cap_us; bytes = 0; have = 1; return; }
+    bytes += len;
+    uint32_t dt = cap_us - t0;
+    if (dt > 10000000) { t0 = cap_us; bytes = 0; agree = 0; return; }
+    if (dt < 2000000) return;
+    int cand = (uint64_t)bytes * 1000000 / dt > 12000 ? 16000 : 8000;
+    t0 = cap_us; bytes = 0;
+    if (cand == g_mic_rate) { agree = 0; return; }
+    if (++agree >= 2) { g_mic_rate = cand; agree = 0; tlog("camera mic now %d Hz", cand); }
+}
 struct played { long idx; double start_ms; long len; };  /* app samples [idx, idx+len) start at start_ms (idx -1: silence) */
 static struct played g_play[128];
 static volatile unsigned g_play_n;
@@ -136,7 +155,7 @@ static long play_index(double t)
         const struct played *p = &g_play[(n - 1 - k) % 128];
         /* past the end of a played chunk come the app samples that were skipped as silence, so
          * keep counting (the app has them as zeros); the real speaker also lags this estimate */
-        if (p->start_ms <= t) return p->idx < 0 ? -1 : p->idx + (long)((t - p->start_ms) * 8);
+        if (p->start_ms <= t) return p->idx < 0 ? -1 : p->idx + (long)((t - p->start_ms) * (g_app_rate / 1000));
     }
     return -1;
 }
@@ -147,13 +166,26 @@ static int on_mic(int *user, void *buf)
     if (!buf) return -1;
     int size = p_shbf_get_size(buf);
     const uint8_t *d = (const uint8_t *)buf + 0x20;   /* header like camrtsp HDR_SIZE */
+    if (size > 0x20) { uint32_t cap; memcpy(&cap, (const uint8_t *)buf + 0x10, 4); measure_mic_rate(size - 0x20, cap); }
     double s = 0;
     for (int i = 0; i < size - 0x20; i++) { double v = alaw_dec(d[i]); s += v * v; }
     pthread_mutex_lock(&g_lock);
     if (g_dump && size > 0x20) fwrite(d, 1, size - 0x20, g_dump);
     if (g_client >= 0 && size > 0x20) {
-        static uint8_t o[4096];
-        int n = size - 0x20 > (int)sizeof o ? (int)sizeof o : size - 0x20;
+        static uint8_t o[4096], cv[4096];
+        int n = size - 0x20 > 2048 ? 2048 : size - 0x20;
+        /* to the talker's rate: 16 kHz mic to an 8 kHz app = pairs averaged, 8 kHz mic to a
+         * 16 kHz app = each sample doubled (halfway + itself) */
+        static int16_t mprev;
+        if (g_mic_rate > g_app_rate) {
+            int m = 0;
+            for (int i = 0; i + 1 < n; i += 2) cv[m++] = alaw((int16_t)((alaw_dec(d[i]) + alaw_dec(d[i + 1])) / 2));
+            d = cv; n = m;
+        } else if (g_mic_rate < g_app_rate) {
+            int m = 0;
+            for (int i = 0; i < n; i++) { int16_t v = alaw_dec(d[i]); cv[m++] = alaw((int16_t)((mprev + v) / 2)); cv[m++] = d[i]; mprev = v; }
+            d = cv; n = m;
+        }
         float want = now_ms() < g_spk_end + g_echo_tail ? g_echo_gain / 100.0f : 1.0f;
         if (want == 1.0f && g_cur_gain >= 0.999f) memcpy(o, d, n);
         else for (int i = 0; i < n; i++) {
@@ -165,11 +197,12 @@ static int on_mic(int *user, void *buf)
             /* frame: 'E' 'C', int32 index (LE) of the first sample, uint16 length, then A-law */
             static uint8_t fr[4096 + 8];
             /* the mic frames come in bunches, so arrival time jitters by tens of ms. The mic
-             * itself runs at a steady 8000 samples a second: count its samples and take the
+             * itself runs at a steady rate (talker samples here): count its samples and take the
              * earliest-looking arrival as the clock (creeping up slowly for drift) */
-            double cand = now_msf() - (g_mc + n) / 8.0;
+            double spm = g_app_rate / 1000.0;          /* samples per ms */
+            double cand = now_msf() - (g_mc + n) / spm;
             if (!g_mhave || cand < g_mt0) { g_mt0 = cand; g_mhave = 1; } else g_mt0 += 0.0005;   /* ~ 1 ms a minute */
-            long idx = play_index(g_mt0 + g_mc / 8.0);
+            long idx = play_index(g_mt0 + g_mc / spm);
             g_mc += n;
             fr[0] = 'E'; fr[1] = 'C';
             for (int b = 0; b < 4; b++) fr[2 + b] = (uint8_t)(((unsigned long)idx >> (8 * b)) & 0xff);
@@ -261,8 +294,9 @@ static void tone(int chunk, int pre, int pcm, int rate)
  *   max_ahead=MS   most audio queued at the speaker; more is dropped so delay cannot grow
  *   echo_gain=P    mic sent back while the speaker plays the talker (percent; 100 = off)
  *   echo_tail=MS   ... and this long after (room echo, speaker latency)
- *   rate=8000|16000  the speaker's sample rate (16000 needs the patched libboardav: AO at 16 kHz;
- *                  the mic stays 8 kHz). 8 kHz talkers are doubled up, 16 kHz ones ("P16K") as is */
+ *   rate=8000|16000  the speaker's sample rate (16000 needs the patched libboardav: AO at 16 kHz).
+ *                  8 kHz talkers are doubled up, 16 kHz ones ("P16K", "ALW3") as is. The mic rate
+ *                  is measured from its frames and converted to the talker's rate on the way back */
 struct conf { int alaw, chunk, pre, gain, aec, max_ahead, echo_gain, echo_tail, rate; };
 
 static void read_conf(struct conf *c)
@@ -295,7 +329,6 @@ static void read_conf(struct conf *c)
 }
 
 static FILE *g_log;
-static void tlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void tlog(const char *fmt, ...)
 {
     if (!g_log) g_log = fopen("/tmp/talk.log", "a");
@@ -325,7 +358,7 @@ static void *player(void *arg)
     (void)arg;
     const struct conf *cf = &g_jb.cf;
     int bps = cf->alaw ? 1 : 2, chunk = cf->chunk, samples = chunk / bps;   /* speaker samples */
-    int app = samples * 8000 / cf->rate;            /* the same, in the talker's 8 kHz samples */
+    int app = (int)((long)samples * g_app_rate / cf->rate);   /* the same, in the talker's samples */
     double period = samples * 1000.0 / cf->rate;
     static uint8_t msg[16384], sil[16384];
     memset(sil, cf->alaw ? 0xd5 : 0, sizeof sil);
@@ -385,19 +418,22 @@ static void talk(int c)
     {
         uint8_t hdr[4]; int got = 0;
         while (got < 4) { int r = (int)recv(c, hdr + got, 4 - got, MSG_PEEK); if (r <= 0) break; got = r; if (got < 4) sleep_us(5000); }
-        if (got == 4 && (!memcmp(hdr, "ALW1", 4) || !memcmp(hdr, "ALW2", 4))) {
+        if (got == 4 && (!memcmp(hdr, "ALW1", 4) || !memcmp(hdr, "ALW2", 4) || !memcmp(hdr, "ALW3", 4))) {
             recv(c, hdr, 4, 0); in_alaw = 1;
-            if (hdr[3] == '2') { g_tagged = 1; g_echo_gain = 100; }   /* the app cancels the echo itself */
+            /* ALW2 / ALW3: the app cancels the echo itself; ALW3 talks (and listens) at 16 kHz */
+            if (hdr[3] != '1') { g_tagged = 1; g_echo_gain = 100; }
+            if (hdr[3] == '3') in_rate = 16000;
         } else if (got == 4 && !memcmp(hdr, "P16K", 4)) {
             recv(c, hdr, 4, 0); in_rate = 16000;
         }
     }
+    g_app_rate = in_rate;
     /* to the speaker rate: 8 kHz in, 16 kHz out = each sample doubled (halfway + itself);
      * 16 kHz in, 8 kHz out = pairs averaged */
     int up = cf.rate > in_rate, down = in_rate > cf.rate;
     int16_t prev = 0, half = 0; int half_have = 0;
     long in_samples = 0;
-    tlog("input: %s %d Hz, speaker %d Hz%s", in_alaw ? "A-law" : "PCM16", in_rate, cf.rate, g_tagged ? ", app cancels echo" : "");
+    tlog("input: %s %d Hz, speaker %d Hz, mic %d Hz%s", in_alaw ? "A-law" : "PCM16", in_rate, cf.rate, g_mic_rate, g_tagged ? ", app cancels echo" : "");
     long app_idx = 0, out_idx = 0;                 /* app samples received / first app sample in out[] */
     pthread_t pl; int steady = g_tagged && cf.chunk <= 16384;
     if (steady) {
@@ -445,7 +481,7 @@ static void talk(int c)
             if (g_jb.len + olen > (int)sizeof g_jb.buf) {   /* cannot happen with max_ahead; be safe */
                 int drop = g_jb.len + olen - (int)sizeof g_jb.buf;
                 drop = (drop + cf.chunk - 1) / cf.chunk * cf.chunk; if (drop > g_jb.len) drop = g_jb.len;
-                memmove(g_jb.buf, g_jb.buf + drop, g_jb.len - drop); g_jb.len -= drop; g_jb.idx += (cf.alaw ? drop : drop / 2) * 8000L / cf.rate;
+                memmove(g_jb.buf, g_jb.buf + drop, g_jb.len - drop); g_jb.len -= drop; g_jb.idx += (cf.alaw ? drop : drop / 2) * (long)g_app_rate / cf.rate;
             }
             memcpy(g_jb.buf + g_jb.len, out, olen); g_jb.len += olen;
             pthread_mutex_unlock(&g_jb.m);
@@ -489,7 +525,7 @@ static void talk(int c)
         msgs = g_jb.played; dropped = g_jb.dropped; skipped_quiet = g_jb.silent;
         tlog("steady feed: %lu voice chunks, %lu silent, %lu underruns, %lu dropped", g_jb.played, g_jb.silent, g_jb.under, g_jb.dropped);
     }
-    pthread_mutex_lock(&g_lock); g_client = -1; g_tagged = 0; g_play_n = 0; pthread_mutex_unlock(&g_lock);
+    pthread_mutex_lock(&g_lock); g_client = -1; g_tagged = 0; g_play_n = 0; g_app_rate = 8000; pthread_mutex_unlock(&g_lock);
     if (olen > 0 && started) { send_msg(out, olen); msgs++; }
     unlink("/tmp/talking");
     sleep_us(300000);

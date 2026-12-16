@@ -16,20 +16,27 @@ import kotlin.math.sqrt
  * - 스피커까지 걸리는 시간(delay)은 처음 잠깐과 그 뒤 2초마다 저절로 다시 찾음.
  *
  * PC 에서 실제 카메라로 사람 목소리(음성합성)를 틀어 맞춘 값: 보통 크기 44 dB, 최대 크기(스피커
- * 찌그러짐) 36 dB 줄어듦.
+ * 찌그러짐) 36 dB 줄어듦. (8 kHz 때 값. 16 kHz 는 같은 시간 길이로 늘려 씀)
  */
-class EchoCanceller {
-    private val taps = 256          // 32 ms
-    private val pre = 64            // 찾은 delay 보다 앞쪽 여유
+class EchoCanceller(rate: Int = 8000) {
+    /** 8 kHz 기준 몇 배인지 (16 kHz = 2). 샘플 수와 '샘플마다' 바뀌는 값들을 이걸로 맞춤 */
+    private val sc = (rate / 8000).coerceAtLeast(1)
+    /** 8 kHz 에서 샘플마다 a 로 줄던 것을, 같은 시간에 같은 만큼 줄게 */
+    private fun per(a: Float) = 1f - (1f - a) / sc
+    private val taps = 256 * sc     // 32 ms
+    private val pre = 64 * sc       // 찾은 delay 보다 앞쪽 여유
     private val mu = 0.5f
     private val supK = 3f
     private val supMin = 0.015f
     private val erlK = 3f
     /** 배울 때만 쓰는 고음 강조 (사람 목소리는 저음에 몰려 있어 그냥 배우면 아주 느림) */
-    private val pa = 0.9f
+    private val pa = if (sc > 1) 0.95f else 0.9f
+    private val a999 = per(0.999f); private val a99 = per(0.99f); private val a995 = per(0.995f)
+    private val a98 = per(0.98f); private val up = 1f + 0.0002f / sc
+    private val gDown = 0.05f / sc; private val gUp = 0.002f / sc
 
-    /** 스피커가 talkd 가 붙인 위치보다 늦게 내는 만큼 (샘플). 3덩어리 쿠션 기준 약 2285 */
-    @Volatile var delay = lastDelay
+    /** 스피커가 talkd 가 붙인 위치보다 늦게 내는 만큼 (샘플). 3덩어리 쿠션 기준 8 kHz 약 2285 */
+    @Volatile var delay = lastDelay * sc
         private set
     @Volatile var lastCorr = 0.0
         private set
@@ -63,11 +70,11 @@ class EchoCanceller {
         private set
 
     // delay 찾기용 기록
-    private val hist = 48000
+    private val hist = 48000 * sc
     private val hMic = FloatArray(hist)
     private val hPos = LongArray(hist)
     private var hN = 0L
-    private var nextSearch = 4000L
+    private var nextSearch = 4000L * sc
 
     /** idx: 이 덩어리 첫 샘플 때 스피커가 틀던 내 목소리 위치 (-1: 없음). m 을 그 자리에서 고침 */
     fun process(idx: Long, m: ShortArray, n: Int) {
@@ -92,14 +99,14 @@ class EchoCanceller {
             // 남은 메아리 크기 추정: 필터 추정과, 스피커가 찌그러져도 맞는 '내 목소리 크기 × 비율' 중 큰 쪽
             var rmax = 0f
             if (r >= 0) { var k = 0; while (k < taps) { val x = ref(r - k, end); if (x * x > rmax) rmax = x * x; k += 8 } }
-            rp = max(rmax, 0.999f * rp)
-            ep = 0.99f * ep + 0.01f * e * e
-            if (rp > 1e6f) { val ratio = ep / rp; erl = if (ratio < erl) 0.98f * erl + 0.02f * ratio else erl * 1.0002f }
+            rp = max(rmax, a999 * rp)
+            ep = a99 * ep + (1f - a99) * e * e
+            if (rp > 1e6f) { val ratio = ep / rp; erl = if (ratio < erl) a98 * erl + (1f - a98) * ratio else erl * up }
             val echoEst = max(y * y, erl * rp)
-            ey = 0.995f * ey + 0.005f * echoEst
-            ee = 0.995f * ee + 0.005f * e * e
+            ey = a995 * ey + (1f - a995) * echoEst
+            ee = a995 * ee + (1f - a995) * e * e
             val want = max(supMin, min(ee / (ee + supK * ey + 1f), 1f - erlK * ey / (ee + 1f)))
-            supGain += (want - supGain) * (if (want < supGain) 0.05f else 0.002f)
+            supGain += (want - supGain) * (if (want < supGain) gDown else gUp)
             val o = e * supGain
             m[j] = o.coerceIn(-32768f, 32767f).toInt().toShort()
             if (xx > 1e6f) { echoIn += (d * d).toDouble(); echoOut += (o * o).toDouble() }
@@ -108,13 +115,13 @@ class EchoCanceller {
                 hMic[h] = d; hPos[h] = pos; hN++
             }
         }
-        if (hN >= nextSearch) { nextSearch = hN + 16000; search(end) }
+        if (hN >= nextSearch) { nextSearch = hN + 16000L * sc; search(end) }
     }
 
     /** 내 목소리 크기 변화와 마이크 크기 변화가 가장 잘 맞는 delay 를 찾음 */
     private fun search(end: Long) {
         val nAll = min(hN, hist.toLong()).toInt()
-        val b = 40                                  // 5 ms 덩어리
+        val b = 40 * sc                             // 5 ms 덩어리
         val nb = nAll / b
         if (nb < 50) return
         val start = hN - nAll
@@ -127,14 +134,15 @@ class EchoCanceller {
         }
         var best = -1.0
         var bestD = delay
-        var d = 800
-        while (d <= 4400) {
+        var d = 800 * sc
+        val step = 4 * sc
+        while (d <= 4400 * sc) {
             var sxy = 0.0; var sxx = 0.0; var syy = 0.0; var sx = 0.0; var sy = 0.0
             for (k in 0 until nb) {
                 var s = 0.0
                 var i = 0
-                while (i < b) { val v = ref(p0[k] - d + i, end).toDouble(); s += v * v; i += 4 }
-                val re = sqrt(s / (b / 4))
+                while (i < b) { val v = ref(p0[k] - d + i, end).toDouble(); s += v * v; i += step }
+                val re = sqrt(s / (b / step))
                 sxy += re * me[k]; sxx += re * re; syy += me[k] * me[k]; sx += re; sy += me[k]
             }
             val cov = sxy - sx * sy / nb
@@ -145,7 +153,7 @@ class EchoCanceller {
             d += b
         }
         lastCorr = best
-        if (best > 0.5 && abs(bestD - delay) > 48) {
+        if (best > 0.5 && abs(bestD - delay) > 48 * sc) {
             // 같은 실제 지연을 가리키도록 필터를 옮겨 둠 (배운 걸 버리지 않게)
             val delta = bestD - delay
             val nw = FloatArray(taps)
@@ -156,9 +164,10 @@ class EchoCanceller {
     }
 
     /** 다음 대화를 지난번 값으로 시작 (처음 배우는 동안 새는 메아리를 줄임) */
-    fun remember() { lastDelay = delay; lastErl = erl.coerceIn(1e-5f, 1f) }
+    fun remember() { lastDelay = delay / sc; lastErl = erl.coerceIn(1e-5f, 1f) }
 
     companion object {
+        /** 8 kHz 샘플 단위로 기억 (속도가 바뀌어도 같은 시간) */
         @Volatile private var lastDelay = 2000
         @Volatile private var lastErl = 1e-3f
     }

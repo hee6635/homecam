@@ -19,16 +19,16 @@ import kotlin.math.sqrt
 /**
  * 양방향 대화 (전화처럼 양쪽이 동시에 말함).
  *
- * - 폰 마이크 → 카메라 talkd (16비트 PCM, 8 kHz, 모노). 카메라 스피커에 맞게 바꾸는 일은
+ * - 폰 마이크 → 카메라 talkd (A-law, 16 kHz, 모노, "ALW3"). 카메라 스피커에 맞게 바꾸는 일은
  *   카메라 쪽 (/mnt/data/etc/talk.conf) 이 함.
- * - 카메라 마이크 ← 같은 연결로 바로 돌아옴 (A-law 8 kHz). 영상 스트림을 거치지 않으므로
- *   여유분이 거의 없음 (영상보다 목소리가 먼저 들림).
+ * - 카메라 마이크 ← 같은 연결로 바로 돌아옴 (A-law 16 kHz, 카메라 마이크가 8 kHz 면 talkd 가
+ *   늘려서 보냄). 영상 스트림을 거치지 않으므로 여유분이 거의 없음 (영상보다 목소리가 먼저 들림).
  * - 메아리 막기: 폰 쪽은 안드로이드 통화용 울림 제거, 카메라 쪽 (내 목소리가 카메라 스피커 →
  *   카메라 마이크로 돌아오는 것) 은 EchoCanceller 가 돌아온 소리에서 내 목소리만 빼냄.
  */
 object Talk {
-    private const val RATE = 8000
-    private const val FRAME = 320                 // 40 ms
+    private const val RATE = 16000
+    private const val FRAME = 640                 // 40 ms
     /** 말 끝에 마이크를 바로 닫지 않는 시간 */
     private const val HANG_MS = 300L
     /** 이보다 오래 밀린 카메라 소리는 버림 (지연이 쌓이지 않게) */
@@ -95,8 +95,8 @@ object Talk {
                 sock = s
                 val input = s.getInputStream()
                 val out = s.getOutputStream()
-                out.write("ALW2".toByteArray())          // A-law 로 보냄 + 울림 제거용 위치표시를 받음
-                val ec = EchoCanceller()
+                out.write("ALW3".toByteArray())          // A-law 16 kHz 로 보냄 + 울림 제거용 위치표시를 받음
+                val ec = EchoCanceller(RATE)
 
                 // 보내기는 따로: 연결이 느려 밀리면 오래된 소리부터 버림 (지연이 쌓이지 않게)
                 val q = java.util.concurrent.ArrayBlockingQueue<ByteArray>(4)
@@ -120,8 +120,8 @@ object Talk {
                 rx = Thread {
                     val din = java.io.DataInputStream(java.io.BufferedInputStream(input, 4096))
                     val hdr = ByteArray(8)
-                    val a = ByteArray(4096)
-                    val pcm = ShortArray(4096)
+                    val a = ByteArray(8192)
+                    val pcm = ShortArray(8192)
                     var written = 0L
                     var dropped = 0L
                     var maxBacklog = 0L
@@ -153,7 +153,7 @@ object Talk {
                     val secs = (System.currentTimeMillis() - t0) / 1000.0
                     lastStats = String.format(java.util.Locale.US,
                         "talk %.1f s via %s: camera audio in %.1f s, played %.1f s, dropped %.1f s, max phone backlog %d ms; my voice frames dropped %d; %s",
-                        secs, if (Remote.via) "tailscale" else "home", bytesIn / 8000.0, written / 8000.0, dropped / 8000.0,
+                        secs, if (Remote.via) "tailscale" else "home", bytesIn / RATE.toDouble(), written / RATE.toDouble(), dropped / RATE.toDouble(),
                         maxBacklog * 1000 / RATE, sentDropped, ec.stats())
                     running = false
                 }.apply { start() }
