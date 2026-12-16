@@ -444,9 +444,17 @@ static void serve(int fd)
         else if (!strcmp(type, "audio-chunk")) { if (g_tts_active && got) tts_audio(payload, got); }
         else if (!strcmp(type, "audio-stop")) { g_tts_ended = 1; g_tts_active = 0; pthread_mutex_lock(&g_rlock); pthread_cond_signal(&g_rcond); pthread_mutex_unlock(&g_rlock); }
         else if (!strcmp(type, "error")) {
-            char t[256]; jstr(data, "text", t, sizeof t); alog("error: %s", t);
-            /* after an error HA does not restart the pipeline by itself */
-            if (g_stream) { sleep_ms(500); send_run_pipeline(); }
+            /* after an error HA does not restart the pipeline by itself. Errors in a row (a
+             * broken pipeline setting) back off up to 30 s and are logged once per streak */
+            static long last_err; static int backoff = 500, streak;
+            char t[256]; jstr(data, "text", t, sizeof t);
+            long now = now_ms();
+            if (now - last_err > 60000) { backoff = 500; streak = 0; }
+            if (!streak++) alog("error: %s", t);
+            else if (streak == 5) alog("error repeats, retrying more slowly: %s", t);
+            last_err = now;
+            if (g_stream) { sleep_ms(backoff); send_run_pipeline(); }
+            backoff = backoff * 2 > 30000 ? 30000 : backoff * 2;
         }
         else if (!strcmp(type, "transcribe") || !strcmp(type, "detect") || !strcmp(type, "voice-started") ||
                  !strcmp(type, "voice-stopped") || !strcmp(type, "pong")) {}
