@@ -435,7 +435,9 @@ static void talk(int c)
     long in_samples = 0;
     tlog("input: %s %d Hz, speaker %d Hz, mic %d Hz%s", in_alaw ? "A-law" : "PCM16", in_rate, cf.rate, g_mic_rate, g_tagged ? ", app cancels echo" : "");
     long app_idx = 0, out_idx = 0;                 /* app samples received / first app sample in out[] */
-    pthread_t pl; int steady = g_tagged && cf.chunk <= 16384;
+    /* steady feed also for "P16K" (voice broadcast / music): pauses between words are exact zeros
+     * (Edge voices), and skipping them let the speaker queue run dry and click at every pause */
+    pthread_t pl; int steady = (g_tagged || (!in_alaw && in_rate == 16000)) && cf.chunk <= 16384;
     if (steady) {
         g_jb.cf = cf; g_jb.len = 0; g_jb.idx = 0; g_jb.run = 1;
         g_jb.played = g_jb.silent = g_jb.dropped = g_jb.under = 0;

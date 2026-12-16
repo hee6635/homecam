@@ -327,17 +327,19 @@ static long now_us(void)
 }
 
 /* Speaker volume: level 0..10 in /mnt/data/etc/spk_vol (written by cam.cgi ?vol=), applied with
- * MI_AO_SetVolume(dev 0, dB) while sound plays: when the file changes and every 3 s (in case
- * fetch_av resets it). Xiaomi's default is -7 dB = level 6; no file = leave it alone. */
+ * MI_AO_SetVolume(dev 0, dB) at the start of each burst of sound (first play_sound after 1 s
+ * without any), never in the middle of one, so it cannot click mid-speech.
+ * Xiaomi's default is -7 dB = level 6; no file = leave it alone. */
 static const int g_vol_db[11] = { -30, -24, -19, -15, -12, -9, -7, -5, -3, 0, 4 };
+static long now_us(void);
 static void apply_volume(void)
 {
-    static long last_check, last_apply;
+    static long last_play;
     static time_t mtime;
     static int db = 1000;
-    long now = (long)time(NULL);
-    if (now == last_check) return;
-    last_check = now;
+    long t = now_us(), idle = t - last_play;
+    last_play = t;
+    if (idle < 1000000) return;
     struct stat st;
     if (stat("/mnt/data/etc/spk_vol", &st)) return;
     int changed = st.st_mtime != mtime;
@@ -350,12 +352,10 @@ static void apply_volume(void)
         if (lv > 10) lv = 10;
         db = g_vol_db[lv];
     }
-    if (!changed && now - last_apply < 3) return;
     typedef int (*fnv)(int, int);
     static fnv setvol;
     if (!setvol) setvol = (fnv)dlsym(RTLD_DEFAULT, "MI_AO_SetVolume");
     if (setvol && db != 1000) setvol(0, db);
-    last_apply = now;
 }
 
 int play_sound(void *buf, int len)
