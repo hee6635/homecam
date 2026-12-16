@@ -29,7 +29,9 @@ jobs:
             arm-linux-gnueabihf-strip talkd &&
             arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -o hamqtt hamqtt.c -lpthread &&
             arm-linux-gnueabihf-strip hamqtt &&
-            arm-linux-gnueabihf-objdump -T camrtsp libosdhook.so ptzd talkd hamqtt | grep -o "GLIBC_[0-9.]*" | sort -uV > glibc.txt'
+            arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -o assistd assistd.c -ldl -lpthread -lm &&
+            arm-linux-gnueabihf-strip assistd &&
+            arm-linux-gnueabihf-objdump -T camrtsp libosdhook.so ptzd talkd hamqtt assistd | grep -o "GLIBC_[0-9.]*" | sort -uV > glibc.txt'
           cat camera/glibc.txt
           MAX=$(tail -n1 camera/glibc.txt | sed 's/GLIBC_//')
           echo "max glibc symbol: $MAX"
@@ -46,3 +48,4 @@ jobs:
             camera/ptzd
             camera/talkd
             camera/hamqtt
+            camera/assistd

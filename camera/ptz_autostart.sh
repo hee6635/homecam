@@ -26,4 +26,8 @@ fi
 if [ -x /mnt/data/bin/talkd ] && ! pidof talkd >/dev/null 2>&1; then
   ( setsid /mnt/data/bin/talkd >/dev/null 2>&1 </dev/null & )
 fi
+# voice assistant: Home Assistant connects to port 10700 (Wyoming satellite); off with /mnt/data/etc/assist.off
+if [ -x /mnt/data/bin/assistd ] && [ ! -f /mnt/data/etc/assist.off ] && ! pidof assistd >/dev/null 2>&1; then
+  ( cd /; setsid /mnt/data/bin/assistd >/dev/null 2>&1 </dev/null & )
+fi
 exit 0

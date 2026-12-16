@@ -15,4 +15,8 @@ sleep 20
 killall talkd 2>/dev/null
 cd /
 ( setsid /mnt/data/bin/talkd >/dev/null 2>&1 </dev/null & )
+# assistd exits with the old fetch_av; start it again at once (cron would within a minute)
+if [ -x /mnt/data/bin/assistd ] && [ ! -f /mnt/data/etc/assist.off ] && ! pidof assistd >/dev/null; then
+    ( setsid /mnt/data/bin/assistd >/dev/null 2>&1 </dev/null & )
+fi
 rmdir /tmp/restart_av.lock
