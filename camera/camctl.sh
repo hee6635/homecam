@@ -280,10 +280,10 @@ case "$1" in
         vol=6; [ -f /mnt/data/etc/spk_vol ] && read vol < /mnt/data/etc/spk_vol
         vq=0; [ -f /mnt/data/etc/vq ] && read vq < /mnt/data/etc/vq
         mic=5; [ -f /mnt/data/etc/mic_vol ] && read mic < /mnt/data/etc/mic_vol
-        ib=-1; ic=-1; is=-1; [ -f /mnt/data/etc/img ] && read ib ic is < /mnt/data/etc/img
+        ib=-1; ic=-1; [ -f /mnt/data/etc/img ] && read ib ic < /mnt/data/etc/img
         pt=0; [ -f "$PATROL" ] && kill -0 "$(cat "$PATROL")" 2>/dev/null && pt=1
-        printf '{"h":%s,"v":%s,"home_h":%s,"home_v":%s,"sleep_h":%s,"sleep_v":%s,"idle":"%s","idle_pos":"%s","idle_stop":%s,"delay":%s,"led":"%s","sleep":%s,"parked":%s,"calibrating":%s,"viewers":%s,"vol":%s,"vq":%s,"mic":%s,"img":[%s,%s,%s],"patrol":%s,"presets":[%s]}\n' \
-            "$H" "$V" "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_pos" "$idle_stop" "$idle_delay" "$led" "$sl" "$pk" "$ca" "${vw:-0}" "${vol:-6}" "${vq:-0}" "${mic:-5}" "${ib:--1}" "${ic:--1}" "${is:--1}" "$pt" "$pl" ;;
+        printf '{"h":%s,"v":%s,"home_h":%s,"home_v":%s,"sleep_h":%s,"sleep_v":%s,"idle":"%s","idle_pos":"%s","idle_stop":%s,"delay":%s,"led":"%s","sleep":%s,"parked":%s,"calibrating":%s,"viewers":%s,"vol":%s,"vq":%s,"mic":%s,"img":[%s,%s],"patrol":%s,"presets":[%s]}\n' \
+            "$H" "$V" "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_pos" "$idle_stop" "$idle_delay" "$led" "$sl" "$pk" "$ca" "${vw:-0}" "${vol:-6}" "${vq:-0}" "${mic:-5}" "${ib:--1}" "${ic:--1}" "$pt" "$pl" ;;
     *)
         echo "usage: $0 move|goto|home|savehome|sleep|wake|led|idle|json" >&2; exit 1 ;;
 esac

@@ -304,8 +304,9 @@ int MI_OSD_CreateYuvWidget(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a
 /* ───────────── picture quality, picture tuning, microphone ───────────── */
 /* Files (one line of ints each; written by cam.cgi), checked once a second from the OSD tick:
  *   /mnt/data/etc/vq       0..2   encoder quality: 0 = Xiaomi's (min QP I 24 / P 32), 1 and 2 let
- *                                 the encoder use lower QPs (sharper) and a higher bitrate ceiling
- *   /mnt/data/etc/img      B C S  brightness, contrast, saturation 0..100, -1 = Xiaomi's
+ *                                 the encoder use lower QPs (sharper) and a higher bitrate ceiling;
+ *                                 read when fetch_av creates the channels
+ *   /mnt/data/etc/img      B C    brightness, contrast 0..100, -1 = Xiaomi's
  *   /mnt/data/etc/mic_vol  0..10  microphone level, 5 = Xiaomi's
  * Struct layouts (learned from libboardav's venc_VencChnAttrSet / Mstar_enable_wdr and checked by
  * the probe below, written to /tmp/isp_probe.txt at start):
@@ -363,53 +364,67 @@ static void probe(void)
     fn_gv gv = (fn_gv)mi("MI_AI_GetVolume");
     int v = 0;
     if (gv) fprintf(f, "ai volume ret=%d v=%d (set by fetch_av: %d)\n", gv(0, &v), v, g_mic_def);
+    dump_rc(f);
     fclose(f);
 }
 
-/* encoder quality on channels 0 (main) and 3 (sub) */
-static void apply_vq(int lv)
+/* encoder quality on channels 0 (main) and 3 (sub). MI_VENC_SetChnAttr refuses (-1) while the
+ * channel runs, so the level is put into the attributes when fetch_av creates the channel
+ * (cam.cgi ?vq= restarts fetch_av). */
+static int read_vq(void)
 {
-    static u32 orig[4][5];   /* per chn: max br, max I, min I, max P, min P as Xiaomi made them */
-    fn_get get = (fn_get)mi("MI_VENC_GetChnAttr");
-    typedef int (*fn_set)(u32, void *);
-    fn_set set = (fn_set)mi("MI_VENC_SetChnAttr");
-    if (!get || !set) return;
-    if (lv < 0) lv = 0;
-    if (lv > 2) lv = 2;
-    FILE *log = fopen("/tmp/vq.log", "a");
-    for (int c = 0; c < 4; c += 3) {
-        static u32 a[128];
-        memset(a, 0, sizeof a);
-        if (get(c, a)) continue;
-        u32 *o = orig[c];
-        if (!o[0]) {
-            /* only touch a layout that looks like the one learned (H.265 VBR) */
-            if (a[12] < 100000 || a[12] > 8000000 || a[13] < 30 || a[13] > 51 || a[14] < 10 || a[14] > a[13] ||
-                a[15] < 30 || a[15] > 51 || a[16] < 10 || a[16] > a[15]) {
-                if (log) fprintf(log, "chn %d: unexpected attr %u %u %u %u %u, left alone\n", c, a[12], a[13], a[14], a[15], a[16]);
-                continue;
-            }
-            memcpy(o, &a[12], sizeof orig[0]);
-        }
-        a[12] = o[0] * (4 + lv) / 4;
-        a[14] = o[2] - 2 * lv;
-        a[16] = o[4] - (lv == 2 ? 8 : lv == 1 ? 5 : 0);
-        int r = set(c, a);
-        if (log) fprintf(log, "chn %d level %d: max %u kbps, min QP I %u P %u -> %d\n", c, lv, a[12] / 1000, a[14], a[16], r);
+    int lv = 0;
+    FILE *f = fopen("/mnt/data/etc/vq", "r");
+    if (f) { if (fscanf(f, "%d", &lv) != 1) lv = 0; fclose(f); }
+    return lv < 0 ? 0 : lv > 2 ? 2 : lv;
+}
+
+int MI_VENC_CreateChn(u32 chn, void *attr)
+{
+    typedef int (*fn_c)(u32, void *);
+    static fn_c real;
+    if (!real) real = (fn_c)dlsym(RTLD_NEXT, "MI_VENC_CreateChn");
+    if (!real) return -1;
+    u32 *a = attr;
+    int lv = read_vq();
+    /* only touch the layout learned from venc_VencChnAttrSet (H.265 VBR: Xiaomi's 48/24/48/32) */
+    if (lv && a && a[12] >= 100000 && a[12] <= 8000000 && a[13] == 48 && a[14] == 24 && a[15] == 48 && a[16] == 32) {
+        static u32 copy[64];
+        memcpy(copy, a, sizeof copy);
+        copy[12] = a[12] * (4 + lv) / 4;
+        copy[14] = 24 - 2 * lv;
+        copy[16] = 32 - (lv == 2 ? 8 : 5);
+        FILE *log = fopen("/tmp/vq.log", "a");
+        if (log) { fprintf(log, "create chn %u level %d: max %u kbps, min QP I %u P %u\n", chn, lv, copy[12] / 1000, copy[14], copy[16]); fclose(log); }
+        return real(chn, copy);
     }
-    if (log) fclose(log);
+    return real(chn, attr);
+}
+
+static void dump_rc(FILE *f)
+{
+    fn_get g = (fn_get)mi("MI_VENC_GetRcParamEx");
+    static u32 b[256];
+    for (int c = 0; g && c < 4; c += 3) {
+        memset(b, 0xA5, sizeof b);
+        int r = g(c, b), last = -1;
+        for (int i = 0; i < (int)sizeof b; i++) if (((unsigned char *)b)[i] != 0xA5) last = i;
+        fprintf(f, "rcparam %d ret=%d size~%d:", c, r, last + 1);
+        for (int i = 0; i < 40 && i * 4 < last + 1; i++) fprintf(f, " %d", (int)b[i]);
+        fprintf(f, "\n");
+    }
 }
 
 /* brightness / contrast / saturation: manual value, or back to what the IQ file set */
 static void apply_isp(const int *v)
 {
-    static const char *nm[3][2] = { { "MI_ISP_GetBrightness", "MI_ISP_SetBrightness" },
-                                    { "MI_ISP_GetContrast",   "MI_ISP_SetContrast" },
-                                    { "MI_ISP_GetSaturation", "MI_ISP_SetSaturation" } };
-    static isp_lv orig[3];
-    static int have[3];
+    /* saturation is not here: its struct is 472 bytes of tables, not this simple shape */
+    static const char *nm[2][2] = { { "MI_ISP_GetBrightness", "MI_ISP_SetBrightness" },
+                                    { "MI_ISP_GetContrast",   "MI_ISP_SetContrast" } };
+    static isp_lv orig[2];
+    static int have[2];
     FILE *log = fopen("/tmp/vq.log", "a");
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 2; k++) {
         fn_get get = (fn_get)mi(nm[k][0]);
         fn_isp_set set = (fn_isp_set)mi(nm[k][1]);
         if (!get || !set) continue;
@@ -447,15 +462,14 @@ static void settings_tick(void)
 {
     static long last;
     static int probed;
-    static time_t mt_vq, mt_img, mt_mic;
-    static int vq[1] = { -1 }, img[3] = { -1, -1, -1 }, mic[1] = { -1 };
+    static time_t mt_img, mt_mic;
+    static int img[2] = { -1, -1 }, mic[1] = { -1 };
     long now = (long)time(NULL);
     if (now == last) return;
     last = now;
     if (!probed) { probed = 1; probe(); }
-    if (file_ints("/mnt/data/etc/vq", &mt_vq, vq, 1)) apply_vq(vq[0]);
-    int img_changed = file_ints("/mnt/data/etc/img", &mt_img, img, 3);
-    if (access("/tmp/isp_probe.ok", F_OK) == 0 && (img_changed || g_isp_reapply)) { apply_isp(img); g_isp_reapply = 0; }
+    int img_changed = file_ints("/mnt/data/etc/img", &mt_img, img, 2);
+    if (img_changed || g_isp_reapply) { apply_isp(img); g_isp_reapply = 0; }
     if (file_ints("/mnt/data/etc/mic_vol", &mt_mic, mic, 1)) apply_mic(mic[0]);
 }
 
