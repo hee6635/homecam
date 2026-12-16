@@ -80,6 +80,11 @@ read_pos() { H=0; V=0; [ -f "$POS" ] && read H V < "$POS"; H=${H:-0}; V=${V:-0};
 
 unparked() { [ -f /tmp/cam_parked ] && rm -f /tmp/cam_parked; }
 
+# patrol: a background camctl.sh patrolloop visits the presets in turn while /tmp/patrol.pid
+# holds its pid; any other move (joystick, goto, preset, home, sleep, wake) ends it
+PATROL=/tmp/patrol.pid
+patrol_stop() { rm -f "$PATROL"; }
+
 lock() {
     n=0
     while ! mkdir /tmp/motor/lock 2>/dev/null; do
@@ -137,6 +142,7 @@ case "$1" in
         # at "stop" (finger lifted) or when no "run" has come for 0.8 s; a tap still moves 3 steps.
         # Answers at once: nothing waits here, so no pile of shells however hard it is pressed.
         [ -f /tmp/motor/calibrating ] && exit 2
+        patrol_stop
         case "$2" in
             left|right|up|down) cmd="run $2" ;;
             stop) cmd="stop" ;;
@@ -158,10 +164,31 @@ case "$1" in
         exit 0 ;;
     goto)
         [ -f /tmp/motor/calibrating ] && exit 2
-        unparked; lock; move_to "${2:-0}" "${3:-0}"; unlock ;;
+        patrol_stop; unparked; lock; move_to "${2:-0}" "${3:-0}"; unlock ;;
     home)
         [ -f /tmp/motor/calibrating ] && exit 2
-        unparked; lock; move_to "$home_h" "$home_v"; unlock ;;
+        patrol_stop; unparked; lock; move_to "$home_h" "$home_v"; unlock ;;
+    patrol)     # patrol SECONDS | stop: visit every preset but the sleep position, SECONDS at each
+        patrol_stop
+        [ "$2" = stop ] && exit 0
+        case "$2" in ''|*[!0-9]*) exit 1 ;; esac
+        n=0; while read i h v nm; do [ "$i" = sleep ] || n=$((n + 1)); done < "$PRE"
+        [ $n -lt 2 ] && exit 1
+        cd /; ( setsid "$0" patrolloop "$2" >/dev/null 2>&1 </dev/null & )
+        sleep 1 ;;
+    patrolloop)
+        echo $$ > "$PATROL"
+        d=$2; [ "$d" -lt 5 ] && d=5; [ "$d" -gt 3600 ] && d=3600
+        unparked
+        while [ "$(cat "$PATROL" 2>/dev/null)" = "$$" ]; do
+            for id in $(while read i h v nm; do [ "$i" = sleep ] || echo "$i"; done < "$PRE"); do
+                [ "$(cat "$PATROL" 2>/dev/null)" = "$$" ] || exit 0
+                if [ -f /tmp/motor/calibrating ] || [ -f /tmp/cam_sleep ]; then sleep 5; continue; fi
+                preset_pos "$id"; [ -z "$PH" ] && continue
+                lock; move_to "$PH" "$PV"; unlock
+                t=0; while [ $t -lt "$d" ] && [ "$(cat "$PATROL" 2>/dev/null)" = "$$" ]; do sleep 1; t=$((t + 1)); done
+            done
+        done ;;
     savehome|savesleep)
         read_pos; id=home; [ "$1" = savesleep ] && id=sleep
         n=; while read i h v nm; do [ "$i" = $id ] && n=$nm; done < "$PRE"
@@ -172,6 +199,7 @@ case "$1" in
         case "$3" in
             go)
                 [ -f /tmp/motor/calibrating ] && exit 2
+                patrol_stop
                 if [ "$id" = home ]; then unparked; else touch /tmp/cam_parked; fi
                 lock; move_to "$PH" "$PV"; unlock ;;
             save)
@@ -199,6 +227,7 @@ case "$1" in
         lock; move_to "$sleep_h" "$sleep_v"; unlock ;;
     sleep|park)   # [ID]: turn to preset ID (default: the sleep position); sleep also pauses recording
         [ "$1" = sleep ] && touch /tmp/cam_sleep
+        patrol_stop
         id=${2:-sleep}
         [ "$id" = home ] || touch /tmp/cam_parked
         [ -f /tmp/motor/calibrating ] && exit 0
@@ -208,6 +237,7 @@ case "$1" in
     resume)
         rm -f /tmp/cam_sleep ;;
     wake)
+        patrol_stop
         rm -f /tmp/cam_sleep /tmp/cam_parked
         [ -f /tmp/motor/calibrating ] && exit 0
         lock; move_to "$home_h" "$home_v"; unlock ;;
@@ -248,8 +278,12 @@ case "$1" in
         vw=0; [ -f /tmp/viewers ] && read vw < /tmp/viewers
         pl=; while read id h v n; do pl="$pl${pl:+,}{\"id\":\"$id\",\"h\":$h,\"v\":$v,\"name\":\"$n\"}"; done < "$PRE"
         vol=6; [ -f /mnt/data/etc/spk_vol ] && read vol < /mnt/data/etc/spk_vol
-        printf '{"h":%s,"v":%s,"home_h":%s,"home_v":%s,"sleep_h":%s,"sleep_v":%s,"idle":"%s","idle_pos":"%s","idle_stop":%s,"delay":%s,"led":"%s","sleep":%s,"parked":%s,"calibrating":%s,"viewers":%s,"vol":%s,"presets":[%s]}\n' \
-            "$H" "$V" "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_pos" "$idle_stop" "$idle_delay" "$led" "$sl" "$pk" "$ca" "${vw:-0}" "${vol:-6}" "$pl" ;;
+        vq=0; [ -f /mnt/data/etc/vq ] && read vq < /mnt/data/etc/vq
+        mic=5; [ -f /mnt/data/etc/mic_vol ] && read mic < /mnt/data/etc/mic_vol
+        ib=-1; ic=-1; is=-1; [ -f /mnt/data/etc/img ] && read ib ic is < /mnt/data/etc/img
+        pt=0; [ -f "$PATROL" ] && kill -0 "$(cat "$PATROL")" 2>/dev/null && pt=1
+        printf '{"h":%s,"v":%s,"home_h":%s,"home_v":%s,"sleep_h":%s,"sleep_v":%s,"idle":"%s","idle_pos":"%s","idle_stop":%s,"delay":%s,"led":"%s","sleep":%s,"parked":%s,"calibrating":%s,"viewers":%s,"vol":%s,"vq":%s,"mic":%s,"img":[%s,%s,%s],"patrol":%s,"presets":[%s]}\n' \
+            "$H" "$V" "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_pos" "$idle_stop" "$idle_delay" "$led" "$sl" "$pk" "$ca" "${vw:-0}" "${vol:-6}" "${vq:-0}" "${mic:-5}" "${ib:--1}" "${ic:--1}" "${is:--1}" "$pt" "$pl" ;;
     *)
         echo "usage: $0 move|goto|home|savehome|sleep|wake|led|idle|json" >&2; exit 1 ;;
 esac

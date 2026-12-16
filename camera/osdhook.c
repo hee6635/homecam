@@ -301,9 +301,197 @@ int MI_OSD_CreateYuvWidget(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a
     return r;
 }
 
+/* ───────────── picture quality, picture tuning, microphone ───────────── */
+/* Files (one line of ints each; written by cam.cgi), checked once a second from the OSD tick:
+ *   /mnt/data/etc/vq       0..2   encoder quality: 0 = Xiaomi's (min QP I 24 / P 32), 1 and 2 let
+ *                                 the encoder use lower QPs (sharper) and a higher bitrate ceiling
+ *   /mnt/data/etc/img      B C S  brightness, contrast, saturation 0..100, -1 = Xiaomi's
+ *   /mnt/data/etc/mic_vol  0..10  microphone level, 5 = Xiaomi's
+ * Struct layouts (learned from libboardav's venc_VencChnAttrSet / Mstar_enable_wdr and checked by
+ * the probe below, written to /tmp/isp_probe.txt at start):
+ *   VENC chn attr: +0x30 max bitrate, +0x34 max I QP, +0x38 min I QP, +0x3c max P QP, +0x40 min P QP
+ *   ISP brightness/contrast: { enable, op type (1 manual), auto[16], manual } = 0x4c bytes, by value
+ */
+typedef struct { u32 w[19]; } isp_lv;          /* 0x4c */
+typedef int (*fn_get)(u32, void *);
+typedef int (*fn_isp_set)(u32, isp_lv);
+typedef int (*fn_vol)(int, int);
+
+static int g_mic_def = 1000;                     /* value fetch_av set, 1000 = not seen yet */
+static volatile int g_isp_reapply;
+
+static void *mi(const char *name) { return dlsym(RTLD_DEFAULT, name); }
+
+static int file_ints(const char *path, time_t *mt, int *v, int n)
+{
+    struct stat st;
+    if (stat(path, &st)) { if (*mt) { *mt = 0; for (int i = 0; i < n; i++) v[i] = -1; return 1; } return 0; }
+    if (st.st_mtime == *mt) return 0;
+    *mt = st.st_mtime;
+    FILE *f = fopen(path, "r");
+    for (int i = 0; i < n; i++) v[i] = -1;
+    if (f) { for (int i = 0; i < n; i++) if (fscanf(f, "%d", &v[i]) != 1) { v[i] = -1; break; } fclose(f); }
+    return 1;
+}
+
+static void probe(void)
+{
+    FILE *f = fopen("/tmp/isp_probe.txt", "w");
+    if (!f) return;
+    static const char *isp[] = { "MI_ISP_GetBrightness", "MI_ISP_GetContrast", "MI_ISP_GetSaturation", "MI_ISP_GetSharpness" };
+    static unsigned char buf[2048];
+    for (int k = 0; k < 4; k++) {
+        fn_get g = (fn_get)mi(isp[k]);
+        if (!g) { fprintf(f, "%s missing\n", isp[k]); continue; }
+        memset(buf, 0xA5, sizeof buf);
+        int r = g(0, buf), last = -1;
+        for (int i = 0; i < (int)sizeof buf; i++) if (buf[i] != 0xA5) last = i;
+        fprintf(f, "%s ret=%d size~%d:", isp[k], r, last + 1);
+        for (int i = 0; i < 24 && i * 4 < last + 1; i++) fprintf(f, " %u", ((u32 *)buf)[i]);
+        fprintf(f, "\n");
+    }
+    for (int c = 0; c < 4; c += 3) {
+        fn_get g = (fn_get)mi("MI_VENC_GetChnAttr");
+        if (!g) break;
+        memset(buf, 0, sizeof buf);
+        int r = g(c, buf);
+        fprintf(f, "venc %d ret=%d:", c, r);
+        for (int i = 0; i < 26; i++) fprintf(f, " %u", ((u32 *)buf)[i]);
+        fprintf(f, "\n");
+    }
+    typedef int (*fn_gv)(int, int *);
+    fn_gv gv = (fn_gv)mi("MI_AI_GetVolume");
+    int v = 0;
+    if (gv) fprintf(f, "ai volume ret=%d v=%d (set by fetch_av: %d)\n", gv(0, &v), v, g_mic_def);
+    fclose(f);
+}
+
+/* encoder quality on channels 0 (main) and 3 (sub) */
+static void apply_vq(int lv)
+{
+    static u32 orig[4][5];   /* per chn: max br, max I, min I, max P, min P as Xiaomi made them */
+    fn_get get = (fn_get)mi("MI_VENC_GetChnAttr");
+    typedef int (*fn_set)(u32, void *);
+    fn_set set = (fn_set)mi("MI_VENC_SetChnAttr");
+    if (!get || !set) return;
+    if (lv < 0) lv = 0;
+    if (lv > 2) lv = 2;
+    FILE *log = fopen("/tmp/vq.log", "a");
+    for (int c = 0; c < 4; c += 3) {
+        static u32 a[128];
+        memset(a, 0, sizeof a);
+        if (get(c, a)) continue;
+        u32 *o = orig[c];
+        if (!o[0]) {
+            /* only touch a layout that looks like the one learned (H.265 VBR) */
+            if (a[12] < 100000 || a[12] > 8000000 || a[13] < 30 || a[13] > 51 || a[14] < 10 || a[14] > a[13] ||
+                a[15] < 30 || a[15] > 51 || a[16] < 10 || a[16] > a[15]) {
+                if (log) fprintf(log, "chn %d: unexpected attr %u %u %u %u %u, left alone\n", c, a[12], a[13], a[14], a[15], a[16]);
+                continue;
+            }
+            memcpy(o, &a[12], sizeof orig[0]);
+        }
+        a[12] = o[0] * (4 + lv) / 4;
+        a[14] = o[2] - 2 * lv;
+        a[16] = o[4] - (lv == 2 ? 8 : lv == 1 ? 5 : 0);
+        int r = set(c, a);
+        if (log) fprintf(log, "chn %d level %d: max %u kbps, min QP I %u P %u -> %d\n", c, lv, a[12] / 1000, a[14], a[16], r);
+    }
+    if (log) fclose(log);
+}
+
+/* brightness / contrast / saturation: manual value, or back to what the IQ file set */
+static void apply_isp(const int *v)
+{
+    static const char *nm[3][2] = { { "MI_ISP_GetBrightness", "MI_ISP_SetBrightness" },
+                                    { "MI_ISP_GetContrast",   "MI_ISP_SetContrast" },
+                                    { "MI_ISP_GetSaturation", "MI_ISP_SetSaturation" } };
+    static isp_lv orig[3];
+    static int have[3];
+    FILE *log = fopen("/tmp/vq.log", "a");
+    for (int k = 0; k < 3; k++) {
+        fn_get get = (fn_get)mi(nm[k][0]);
+        fn_isp_set set = (fn_isp_set)mi(nm[k][1]);
+        if (!get || !set) continue;
+        isp_lv cur;
+        memset(&cur, 0, sizeof cur);
+        if (get(0, &cur)) continue;
+        if (!have[k] || g_isp_reapply) {
+            /* what is set now is the IQ file's (we never leave it in manual when v = -1) */
+            if (!have[k] || cur.w[1] == 0) { orig[k] = cur; have[k] = 1; }
+        }
+        isp_lv want = orig[k];
+        if (v[k] >= 0) {
+            int x = v[k] > 100 ? 100 : v[k];
+            want.w[0] = 1; want.w[1] = 1; want.w[18] = (u32)x;
+        }
+        if (!memcmp(&want, &cur, sizeof cur)) continue;
+        int r = set(0, want);
+        if (log) fprintf(log, "%s %d -> %d\n", nm[k][1], v[k], r);
+    }
+    if (log) fclose(log);
+}
+
+static void apply_mic(int lv)
+{
+    if (g_mic_def == 1000) return;
+    fn_vol set = (fn_vol)mi("MI_AI_SetVolume");
+    if (!set) return;
+    if (lv < 0 || lv > 10) lv = 5;
+    int r = set(0, g_mic_def + (lv - 5) * 3);
+    FILE *log = fopen("/tmp/vq.log", "a");
+    if (log) { fprintf(log, "mic level %d: %d dB -> %d\n", lv, g_mic_def + (lv - 5) * 3, r); fclose(log); }
+}
+
+static void settings_tick(void)
+{
+    static long last;
+    static int probed;
+    static time_t mt_vq, mt_img, mt_mic;
+    static int vq[1] = { -1 }, img[3] = { -1, -1, -1 }, mic[1] = { -1 };
+    long now = (long)time(NULL);
+    if (now == last) return;
+    last = now;
+    if (!probed) { probed = 1; probe(); }
+    if (file_ints("/mnt/data/etc/vq", &mt_vq, vq, 1)) apply_vq(vq[0]);
+    int img_changed = file_ints("/mnt/data/etc/img", &mt_img, img, 3);
+    if (access("/tmp/isp_probe.ok", F_OK) == 0 && (img_changed || g_isp_reapply)) { apply_isp(img); g_isp_reapply = 0; }
+    if (file_ints("/mnt/data/etc/mic_vol", &mt_mic, mic, 1)) apply_mic(mic[0]);
+}
+
+/* fetch_av sets the microphone level once at start: remember it, then use ours */
+int MI_AI_SetVolume(int dev, int db)
+{
+    static fn_vol real;
+    if (!real) real = (fn_vol)dlsym(RTLD_NEXT, "MI_AI_SetVolume");
+    if (!real) return -1;
+    if (g_mic_def == 1000) {
+        g_mic_def = db;
+        int lv = 5;
+        FILE *f = fopen("/mnt/data/etc/mic_vol", "r");
+        if (f) { if (fscanf(f, "%d", &lv) != 1) lv = 5; fclose(f); }
+        if (lv < 0 || lv > 10) lv = 5;
+        db += (lv - 5) * 3;
+    }
+    return real(dev, db);
+}
+
+/* day/night switch reloads the IQ file: put our picture settings back afterwards */
+int Mstar_set_isp_dnmode(int mode)
+{
+    typedef int (*fn1)(int);
+    static fn1 real;
+    if (!real) real = (fn1)dlsym(RTLD_NEXT, "Mstar_set_isp_dnmode");
+    if (!real) return -1;
+    int r = real(mode);
+    g_isp_reapply = 1;
+    return r;
+}
+
 int MI_OSD_UpdateYuvWidget(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6, u32 a7)
 {
     REAL(MI_OSD_UpdateYuvWidget);
+    settings_tick();
     for (int i = 0; i < 2; i++) {
         struct osd *o = &g_osd[i];
         if (!o->buf) continue;
