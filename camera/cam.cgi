@@ -2,6 +2,7 @@
 # cam.cgi: position / home / sleep / LED / idle behaviour for the app. Always answers with the status JSON.
 #   ?home  ?savehome  ?savesleep  ?gosleeppos  ?goto=H,V  ?sleep  ?wake  ?led=off|on|orange|blue  ?idle=none|home|park|sleep&delay=SEC
 #   ?pgo=ID ?psave=ID ?pdel=ID ?pren=ID,HEXNAME ?padd=HEXNAME   ?ipos=ID|none&istop=0|1&delay=SEC
+#   ?vol=0..10  speaker volume (libosdhook applies it in fetch_av; 6 = Xiaomi's -7 dB)
 CTL=/mnt/data/bin/camctl.sh
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 IDLE=""; DELAY=""; IPOS=""; ISTOP=0
@@ -27,6 +28,7 @@ for kv in $QUERY_STRING; do
         pren)     $CTL prename "${val%%,*}" "${val#*,}" ;;
         padd)     $CTL padd "$val" ;;
         delay)    DELAY=$val ;;
+        vol)      case "$val" in [0-9]|10) echo "$val" > /mnt/data/etc/spk_vol ;; esac ;;
     esac
 done
 IFS="$OLD_IFS"

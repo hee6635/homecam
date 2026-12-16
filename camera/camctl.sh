@@ -247,8 +247,9 @@ case "$1" in
         ca=false; [ -f /tmp/motor/calibrating ] && ca=true
         vw=0; [ -f /tmp/viewers ] && read vw < /tmp/viewers
         pl=; while read id h v n; do pl="$pl${pl:+,}{\"id\":\"$id\",\"h\":$h,\"v\":$v,\"name\":\"$n\"}"; done < "$PRE"
-        printf '{"h":%s,"v":%s,"home_h":%s,"home_v":%s,"sleep_h":%s,"sleep_v":%s,"idle":"%s","idle_pos":"%s","idle_stop":%s,"delay":%s,"led":"%s","sleep":%s,"parked":%s,"calibrating":%s,"viewers":%s,"presets":[%s]}\n' \
-            "$H" "$V" "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_pos" "$idle_stop" "$idle_delay" "$led" "$sl" "$pk" "$ca" "${vw:-0}" "$pl" ;;
+        vol=6; [ -f /mnt/data/etc/spk_vol ] && read vol < /mnt/data/etc/spk_vol
+        printf '{"h":%s,"v":%s,"home_h":%s,"home_v":%s,"sleep_h":%s,"sleep_v":%s,"idle":"%s","idle_pos":"%s","idle_stop":%s,"delay":%s,"led":"%s","sleep":%s,"parked":%s,"calibrating":%s,"viewers":%s,"vol":%s,"presets":[%s]}\n' \
+            "$H" "$V" "$home_h" "$home_v" "$sleep_h" "$sleep_v" "$idle_mode" "$idle_pos" "$idle_stop" "$idle_delay" "$led" "$sl" "$pk" "$ca" "${vw:-0}" "${vol:-6}" "$pl" ;;
     *)
         echo "usage: $0 move|goto|home|savehome|sleep|wake|led|idle|json" >&2; exit 1 ;;
 esac

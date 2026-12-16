@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -325,12 +326,45 @@ static long now_us(void)
     return t.tv_sec * 1000000L + t.tv_nsec / 1000;
 }
 
+/* Speaker volume: level 0..10 in /mnt/data/etc/spk_vol (written by cam.cgi ?vol=), applied with
+ * MI_AO_SetVolume(dev 0, dB) while sound plays: when the file changes and every 3 s (in case
+ * fetch_av resets it). Xiaomi's default is -7 dB = level 6; no file = leave it alone. */
+static const int g_vol_db[11] = { -30, -24, -19, -15, -12, -9, -7, -5, -3, 0, 4 };
+static void apply_volume(void)
+{
+    static long last_check, last_apply;
+    static time_t mtime;
+    static int db = 1000;
+    long now = (long)time(NULL);
+    if (now == last_check) return;
+    last_check = now;
+    struct stat st;
+    if (stat("/mnt/data/etc/spk_vol", &st)) return;
+    int changed = st.st_mtime != mtime;
+    if (changed) {
+        mtime = st.st_mtime;
+        FILE *f = fopen("/mnt/data/etc/spk_vol", "r");
+        int lv = 6;
+        if (f) { if (fscanf(f, "%d", &lv) != 1) lv = 6; fclose(f); }
+        if (lv < 0) lv = 0;
+        if (lv > 10) lv = 10;
+        db = g_vol_db[lv];
+    }
+    if (!changed && now - last_apply < 3) return;
+    typedef int (*fnv)(int, int);
+    static fnv setvol;
+    if (!setvol) setvol = (fnv)dlsym(RTLD_DEFAULT, "MI_AO_SetVolume");
+    if (setvol && db != 1000) setvol(0, db);
+    last_apply = now;
+}
+
 int play_sound(void *buf, int len)
 {
     typedef int (*fn2)(void *, int);
     static fn2 real;
     if (!real) real = (fn2)dlsym(RTLD_NEXT, "play_sound");
     if (!real) return -1;
+    apply_volume();
     if (access("/tmp/playlog.on", F_OK)) return real(buf, len);
     long t0 = now_us();
     int r = real(buf, len);

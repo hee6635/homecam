@@ -597,6 +597,29 @@ class MainActivity : Activity() {
             box.addView(this)
         }
         val status = TextView(this).apply { setTextColor(0xFF8A97A8.toInt()); setPadding(0, pad / 4, 0, pad / 4); box.addView(this) }
+        // 카메라 스피커 음량 (0~10, 6 = 원래 샤오미 값). 카메라에 저장되어 대화·방송 모두에 적용
+        val volLabel = TextView(this).apply { setPadding(0, pad / 2, 0, 0); box.addView(this) }
+        fun showVol(v: Int) {
+            volLabel.text = "카메라 스피커 음량  $v / 10" + when { v == 6 -> " (원래 크기)"; v == 10 -> " (최대, 소리가 찌그러질 수 있음)"; else -> "" }
+        }
+        val volBar = android.widget.SeekBar(this).apply {
+            max = 10; progress = 6; isEnabled = false
+            box.addView(this)
+        }
+        volLabel.text = "카메라 스피커 음량  (불러오는 중…)"
+        camCall("") { st ->
+            val v = st?.optInt("vol", -1) ?: -1
+            if (v in 0..10) { volBar.progress = v; volBar.isEnabled = true; showVol(v) }
+            else volLabel.text = "카메라 스피커 음량  (카메라에 연결 안 됨)"
+        }
+        volBar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: android.widget.SeekBar?, p: Int, user: Boolean) { if (user) showVol(p) }
+            override fun onStartTrackingTouch(s: android.widget.SeekBar?) {}
+            override fun onStopTrackingTouch(s: android.widget.SeekBar?) {
+                val p = s?.progress ?: return
+                camCall("vol=$p") { st -> if (st == null) toast("음량을 바꾸지 못했어요") }
+            }
+        })
         // 목소리 고르기 (폰에 있는 한국어 목소리), 속도·높낮이
         box.addView(TextView(this).apply { text = "목소리"; setPadding(0, pad / 2, 0, 0) })
         val voiceSpin = android.widget.Spinner(this).apply { box.addView(this) }
