@@ -30,4 +30,8 @@ fi
 if [ -x /mnt/data/bin/assistd ] && [ ! -f /mnt/data/etc/assist.off ] && ! pidof assistd >/dev/null 2>&1; then
   ( cd /; setsid /mnt/data/bin/assistd >/dev/null 2>&1 </dev/null & )
 fi
+# Home Assistant device over MQTT (login set from the app, mqtt.cgi)
+if [ -x /mnt/data/bin/hamqtt ] && ! pidof hamqtt >/dev/null 2>&1; then
+  ( setsid /mnt/data/bin/hamqtt >/dev/null 2>&1 </dev/null & )
+fi
 exit 0
