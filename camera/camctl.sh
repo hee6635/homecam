@@ -280,9 +280,10 @@ case "$1" in
                     done
                     [ $n -ge 100 ] && { rm -f $FL; led_apply; }
                 ) &
-                # back home, then nod (down and up); not while asleep or calibrating
-                [ -f /tmp/cam_sleep ] || [ -f /tmp/motor/calibrating ] && exit 0
-                patrol_stop; unparked; lock
+                # back home, then nod (down and up). A sleeping camera wakes up for it (camidle
+                # puts it back to sleep after the idle delay if nobody watches).
+                [ -f /tmp/motor/calibrating ] && exit 0
+                patrol_stop; unparked; rm -f /tmp/cam_sleep; touch /tmp/assist_woke; lock
                 move_to "$home_h" "$home_v"
                 read_pos
                 if [ $((V - 4)) -ge $VMIN ]; then raw_move tilt -4; raw_move tilt 4

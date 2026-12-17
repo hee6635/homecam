@@ -322,7 +322,7 @@ static void *spk_thread(void *arg)
                 g_tts_ended = 0;
                 send_event("played", NULL, NULL, 0);
                 alog("answer played");
-                fx(FX_IDLE);
+                if (g_fx == FX_SPEAK) fx(FX_IDLE);   /* not an announcement heard while listening */
                 break;
             }
             if (!g_tts_active && now_ms() - idle_since > 600) break;       /* chime only */
@@ -452,13 +452,13 @@ static void serve(int fd)
         else if (!strcmp(type, "pause-satellite")) { alog("pause-satellite"); g_stream = 0; }
         else if (!strcmp(type, "detection")) { char n[64]; jstr(data, "name", n, sizeof n); alog("wake word: %s", n); fx(FX_LISTEN); chime(); }
         else if (!strcmp(type, "voice-stopped")) { if (g_fx == FX_LISTEN) fx(FX_THINK); }
-        else if (!strcmp(type, "transcript")) { char t[512]; jstr(data, "text", t, sizeof t); alog("heard: %s", t); if (g_fx == FX_LISTEN) fx(FX_THINK); }
+        else if (!strcmp(type, "transcript")) { char t[512]; jstr(data, "text", t, sizeof t); alog("heard: %s", t); if (g_fx != FX_THINK) fx(FX_THINK); }
         else if (!strcmp(type, "synthesize")) { char t[1024]; jstr(data, "text", t, sizeof t); alog("answer: %s", t); }
         else if (!strcmp(type, "audio-start")) {
             g_in_rate = (int)jint(data, "rate", 22050); g_in_width = (int)jint(data, "width", 2); g_in_ch = (int)jint(data, "channels", 1);
             if (g_in_rate < 4000 || g_in_rate > 96000) g_in_rate = 22050;
             g_pos = 0; g_prev = 0; g_tts_ended = 0; g_tts_active = 1;
-            if (g_fx != FX_IDLE) fx(FX_SPEAK);
+            if (g_fx == FX_LISTEN || g_fx == FX_THINK) fx(FX_SPEAK);
             alog("answer audio %d Hz %d-bit %d ch", g_in_rate, g_in_width * 8, g_in_ch);
         }
         else if (!strcmp(type, "audio-chunk")) { if (g_tts_active && got) tts_audio(payload, got); }
