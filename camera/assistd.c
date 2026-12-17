@@ -270,6 +270,23 @@ static int talk_connect(void)
     return fd;
 }
 
+/* ───────────── cues: LED and motion (camctl.sh assist listen|think|speak|done) ───────────── */
+enum { FX_IDLE, FX_LISTEN, FX_THINK, FX_SPEAK };
+static volatile int g_fx;
+static void fx(int state)
+{
+    static const char *const arg[] = { "done", "listen", "think", "speak" };
+    if (state == g_fx) return;
+    g_fx = state;
+    pid_t p = fork();
+    if (p == 0) {
+        setsid();
+        for (int i = 3; i < 256; i++) close(i);       /* not the HA socket or the mic */
+        execl("/bin/sh", "sh", "/mnt/data/bin/camctl.sh", "assist", arg[state], (char *)NULL);
+        _exit(127);
+    }
+}
+
 static void *spk_thread(void *arg)
 {
     (void)arg;
@@ -305,6 +322,7 @@ static void *spk_thread(void *arg)
                 g_tts_ended = 0;
                 send_event("played", NULL, NULL, 0);
                 alog("answer played");
+                fx(FX_IDLE);
                 break;
             }
             if (!g_tts_active && now_ms() - idle_since > 600) break;       /* chime only */
@@ -432,13 +450,15 @@ static void serve(int fd)
         else if (!strcmp(type, "ping")) { char t[128]; jstr(data, "text", t, sizeof t); char d[200]; snprintf(d, sizeof d, "{\"text\":\"%s\"}", t); send_event("pong", t[0] ? d : NULL, NULL, 0); }
         else if (!strcmp(type, "run-satellite")) { alog("run-satellite"); send_run_pipeline(); }
         else if (!strcmp(type, "pause-satellite")) { alog("pause-satellite"); g_stream = 0; }
-        else if (!strcmp(type, "detection")) { char n[64]; jstr(data, "name", n, sizeof n); alog("wake word: %s", n); chime(); }
-        else if (!strcmp(type, "transcript")) { char t[512]; jstr(data, "text", t, sizeof t); alog("heard: %s", t); }
+        else if (!strcmp(type, "detection")) { char n[64]; jstr(data, "name", n, sizeof n); alog("wake word: %s", n); fx(FX_LISTEN); chime(); }
+        else if (!strcmp(type, "voice-stopped")) { if (g_fx == FX_LISTEN) fx(FX_THINK); }
+        else if (!strcmp(type, "transcript")) { char t[512]; jstr(data, "text", t, sizeof t); alog("heard: %s", t); if (g_fx == FX_LISTEN) fx(FX_THINK); }
         else if (!strcmp(type, "synthesize")) { char t[1024]; jstr(data, "text", t, sizeof t); alog("answer: %s", t); }
         else if (!strcmp(type, "audio-start")) {
             g_in_rate = (int)jint(data, "rate", 22050); g_in_width = (int)jint(data, "width", 2); g_in_ch = (int)jint(data, "channels", 1);
             if (g_in_rate < 4000 || g_in_rate > 96000) g_in_rate = 22050;
             g_pos = 0; g_prev = 0; g_tts_ended = 0; g_tts_active = 1;
+            if (g_fx != FX_IDLE) fx(FX_SPEAK);
             alog("answer audio %d Hz %d-bit %d ch", g_in_rate, g_in_width * 8, g_in_ch);
         }
         else if (!strcmp(type, "audio-chunk")) { if (g_tts_active && got) tts_audio(payload, got); }
@@ -453,11 +473,12 @@ static void serve(int fd)
             if (!streak++) alog("error: %s", t);
             else if (streak == 5) alog("error repeats, retrying more slowly: %s", t);
             last_err = now;
+            fx(FX_IDLE);
             if (g_stream) { sleep_ms(backoff); send_run_pipeline(); }
             backoff = backoff * 2 > 30000 ? 30000 : backoff * 2;
         }
         else if (!strcmp(type, "transcribe") || !strcmp(type, "detect") || !strcmp(type, "voice-started") ||
-                 !strcmp(type, "voice-stopped") || !strcmp(type, "pong")) {}
+                 !strcmp(type, "pong")) {}
         else alog("event %s", type);
     }
 out:
@@ -468,6 +489,7 @@ int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGCHLD, SIG_IGN);                       /* cue scripts reap themselves */
     load_libs();
     g_t0 = now_ms();
     pthread_t t1, t2;

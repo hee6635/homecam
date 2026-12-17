@@ -256,6 +256,40 @@ case "$1" in
         save_conf; led_apply ;;
     ledapply)
         led_apply ;;
+    assist)
+        # voice assistant cues, called by assistd: listen (blue) → think (blue/orange blinking, back
+        # to the home position and a nod) → speak (blue) → done (the LED setting again).
+        # The LED setting in cam.conf is not changed. /mnt/data/etc/assist_fx.off turns this off.
+        [ -f /mnt/data/etc/assist_fx.off ] && exit 0
+        FL=/tmp/assist_think
+        led_rgb() {    # led_rgb BLUE(1/0): LED on in blue or orange
+            [ -d /sys/class/gpio/gpio78 ] || echo 78 > /sys/class/gpio/export
+            echo out > /sys/class/gpio/gpio78/direction
+            echo 1 > /sys/class/gpio/gpio36/value; echo "$1" > /sys/class/gpio/gpio78/value
+        }
+        case "$2" in
+            listen) rm -f $FL; led_rgb 1 ;;
+            speak)  rm -f $FL; usleep 100000; led_rgb 1 ;;
+            done)   rm -f $FL; usleep 100000; led_apply ;;
+            think)
+                echo $$ > $FL
+                (   # blink while thinking; give up after 30 s
+                    n=0; c=1
+                    while [ "$(cat $FL 2>/dev/null)" = "$$" ] && [ $n -lt 100 ]; do
+                        c=$((1 - c)); led_rgb $c; usleep 300000; n=$((n + 1))
+                    done
+                    [ $n -ge 100 ] && { rm -f $FL; led_apply; }
+                ) &
+                # back home, then nod (down and up); not while asleep or calibrating
+                [ -f /tmp/cam_sleep ] || [ -f /tmp/motor/calibrating ] && exit 0
+                patrol_stop; unparked; lock
+                move_to "$home_h" "$home_v"
+                read_pos
+                if [ $((V - 4)) -ge $VMIN ]; then raw_move tilt -4; raw_move tilt 4
+                else raw_move tilt 4; raw_move tilt -4; fi
+                unlock ;;
+            *) exit 1 ;;
+        esac ;;
     idle)   # idle MODE [DELAY]: none | home | park | sleep  (older apps)
         case "$2" in none|home|park|sleep) idle_mode=$2 ;; *) exit 1 ;; esac
         case "$2" in home) idle_pos=home; idle_stop=0 ;; park) idle_pos=sleep; idle_stop=0 ;;
