@@ -1,11 +1,11 @@
 /*
  * assistd: the camera as a Home Assistant voice satellite (Wyoming protocol).
  *
- * Home Assistant's "wyoming" integration connects to TCP port 10700 (HA is the client). When HA
- * sends run-satellite, assistd asks for a pipeline that starts at the wake word stage on HA's side
- * (openWakeWord), so the camera itself only streams its microphone: /run/audio_in (A-law, rate
- * measured from the frames, 16 kHz with the patched libboardav) goes to HA as 16-bit PCM
- * audio-chunk events. HA does wake word, speech to text, the conversation agent and text to speech,
+ * Home Assistant's "wyoming" integration connects to TCP port 10700 (HA is the client). The mic
+ * (/run/audio_in: A-law, rate measured from the frames, 16 kHz with the patched libboardav) goes as
+ * 16-bit PCM audio-chunk events to openWakeWord (HA add-on, port 10400, /mnt/data/etc/assist.conf)
+ * until it detects the wake word; then assistd asks HA for a pipeline from speech to text and sends
+ * the mic to HA instead. HA does speech to text, the conversation agent and text to speech,
  * and sends the answer back as audio-start / audio-chunk / audio-stop (WAV PCM, usually 22050 Hz).
  * That is resampled to 16 kHz and played through talkd (127.0.0.1:8556, "P16K"), so the speaker
  * volume setting and talkd's steady player apply. On a wake word a short two-note chime plays.
@@ -152,12 +152,60 @@ static int send_event(const char *type, const char *data, const void *payload, i
     return r;
 }
 
+/* Wake word: assistd streams the mic to openWakeWord itself (WAKE mode) and asks HA for a pipeline
+ * from speech-to-text only after a detection (ASK mode). Between questions no pipeline runs on HA,
+ * so HA's chat session ends after 5 idle minutes and the next question starts a fresh conversation
+ * (a pipeline waiting for the wake word kept one conversation alive for hours). */
+enum { M_WAKE, M_ASK };
+static volatile int g_mode = M_WAKE;
+static volatile int g_sat;                      /* HA sent run-satellite (not paused) */
+static volatile long g_ask_since;
+static volatile int g_ans;                      /* the answer to this question has started */
+static char g_wake_host[64] = "192.168.50.243", g_wake_name[64] = "hey_jarvis";
+static int g_wake_port = 10400;
+
 static void send_run_pipeline(void)
 {
     send_event("run-pipeline",
-               "{\"start_stage\":\"wake\",\"end_stage\":\"tts\",\"restart_on_end\":true,"
+               "{\"start_stage\":\"asr\",\"end_stage\":\"tts\",\"restart_on_end\":false,"
                "\"snd_format\":{\"rate\":16000,\"width\":2,\"channels\":1}}", NULL, 0);
     g_stream = 1;
+}
+
+static void read_conf(void)
+{
+    /* /mnt/data/etc/assist.conf: wake_host=, wake_port=, wake= (openWakeWord model name) */
+    FILE *f = fopen("/mnt/data/etc/assist.conf", "r");
+    if (!f) return;
+    char l[160];
+    while (fgets(l, sizeof l, f)) {
+        l[strcspn(l, "\r\n")] = 0;
+        if (!strncmp(l, "wake_host=", 10)) snprintf(g_wake_host, sizeof g_wake_host, "%s", l + 10);
+        else if (!strncmp(l, "wake_port=", 10)) g_wake_port = atoi(l + 10);
+        else if (!strncmp(l, "wake=", 5)) snprintf(g_wake_name, sizeof g_wake_name, "%s", l + 5);
+    }
+    fclose(f);
+}
+
+/* openWakeWord connection (written by the mic callback, read by ww_thread) */
+static volatile int g_ww = -1;
+static pthread_mutex_t g_wwlock = PTHREAD_MUTEX_INITIALIZER;
+static int ww_send(const char *type, const char *data, const void *payload, int plen)
+{
+    char hdr[256];
+    int dlen = data ? (int)strlen(data) : 0, h;
+    if (plen) h = snprintf(hdr, sizeof hdr, "{\"type\":\"%s\",\"data_length\":%d,\"payload_length\":%d}\n", type, dlen, plen);
+    else h = snprintf(hdr, sizeof hdr, "{\"type\":\"%s\",\"data_length\":%d}\n", type, dlen);
+    pthread_mutex_lock(&g_wwlock);
+    int fd = g_ww, r = -1;
+    if (fd >= 0) {
+        r = write_all(fd, hdr, (size_t)h);
+        if (!r && dlen) r = write_all(fd, data, (size_t)dlen);
+        if (!r && plen) r = write_all(fd, payload, (size_t)plen);
+        if (r) shutdown(fd, SHUT_RDWR);
+    }
+    pthread_mutex_unlock(&g_wwlock);
+    return r;
 }
 
 /* ───────────── microphone → HA ───────────── */
@@ -185,14 +233,16 @@ static int on_mic(int *user, void *buf)
         uint32_t cap;
         memcpy(&cap, (const uint8_t *)buf + 0x10, 4);
         measure_mic_rate(size - 0x20, cap);
-        if (g_stream && g_fd >= 0) {
+        int to_ha = g_mode == M_ASK && g_stream && g_fd >= 0, to_ww = g_mode == M_WAKE && g_ww >= 0;
+        if (to_ha || to_ww) {
             static int16_t pcm[2048];
             const uint8_t *d = (const uint8_t *)buf + 0x20;
             int n = size - 0x20 > 2048 ? 2048 : size - 0x20;
             for (int i = 0; i < n; i++) pcm[i] = alaw_dec(d[i]);
             char data[96];
             snprintf(data, sizeof data, "{\"rate\":%d,\"width\":2,\"channels\":1,\"timestamp\":%ld}", g_mic_rate, now_ms() - g_t0);
-            send_event("audio-chunk", data, pcm, n * 2);
+            if (to_ha) send_event("audio-chunk", data, pcm, n * 2);
+            else ww_send("audio-chunk", data, pcm, n * 2);
         }
     }
     p_shbf_free(buf);
@@ -287,6 +337,15 @@ static void fx(int state)
     }
 }
 
+/* the question is over (answered, failed or timed out): listen for the wake word again */
+static void back_to_wake(const char *why)
+{
+    if (g_mode != M_WAKE) alog("back to wake word (%s)", why);
+    g_stream = 0;
+    g_mode = M_WAKE;
+    fx(FX_IDLE);
+}
+
 static void *spk_thread(void *arg)
 {
     (void)arg;
@@ -322,11 +381,11 @@ static void *spk_thread(void *arg)
                 g_tts_ended = 0;
                 send_event("played", NULL, NULL, 0);
                 alog("answer played");
-                if (g_fx == FX_SPEAK) fx(FX_IDLE);   /* not an announcement heard while listening */
+                if (g_mode == M_ASK && g_ans) back_to_wake("answered");   /* not an announcement */
                 break;
             }
             if (!g_tts_active && now_ms() - idle_since > 600) break;       /* chime only */
-            if (g_tts_active && now_ms() - idle_since > 15000) { alog("answer audio stalled"); g_tts_active = 0; break; }
+            if (g_tts_active && now_ms() - idle_since > 15000) { alog("answer audio stalled"); g_tts_active = 0; if (g_mode == M_ASK) back_to_wake("stalled"); break; }
             sleep_ms(20);
         }
         close(fd);
@@ -415,6 +474,87 @@ static void jstr(const char *j, const char *key, char *out, int max)
     out[n] = 0;
 }
 
+/* ───────────── wake word: mic → openWakeWord (Wyoming "detect") ───────────── */
+static void on_wake(const char *name)
+{
+    if (g_mode != M_WAKE) return;
+    if (!g_sat || g_fd < 0) { alog("wake word %s, but HA is not connected", name); return; }
+    alog("wake word: %s", name);
+    g_ans = 0;
+    g_mode = M_ASK;
+    g_ask_since = now_ms();
+    fx(FX_LISTEN);
+    chime();
+    send_run_pipeline();
+}
+
+static int ww_connect(void)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_in a = { 0 };
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)g_wake_port);
+    if (inet_pton(AF_INET, g_wake_host, &a.sin_addr) != 1 || connect(fd, (struct sockaddr *)&a, sizeof a)) { close(fd); return -1; }
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    struct timeval tv = { 3, 0 }, rtv = { 1, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof rtv);
+    return fd;
+}
+
+static void *ww_thread(void *arg)
+{
+    (void)arg;
+    static char line[4096], data[8192];
+    int fails = 0;
+    for (;;) {
+        /* a question that never ends (no answer, no error) gives up after 60 s */
+        if (g_mode == M_ASK && now_ms() - g_ask_since > 60000) back_to_wake("timeout");
+        if (g_mode != M_WAKE || !g_sat) { sleep_ms(200); continue; }
+        int fd = ww_connect();
+        if (fd < 0) {
+            if (!fails++ || fails % 60 == 0) alog("openWakeWord %s:%d not reachable", g_wake_host, g_wake_port);
+            sleep_ms(fails < 5 ? 1000 : 5000);
+            continue;
+        }
+        if (fails) alog("openWakeWord connected");
+        fails = 0;
+        pthread_mutex_lock(&g_wwlock); g_ww = fd; pthread_mutex_unlock(&g_wwlock);
+        char d[160];
+        snprintf(d, sizeof d, "{\"names\":[\"%s\"]}", g_wake_name);
+        ww_send("detect", d, NULL, 0);
+        snprintf(d, sizeof d, "{\"rate\":%d,\"width\":2,\"channels\":1}", g_mic_rate);
+        ww_send("audio-start", d, NULL, 0);
+        /* read events until a detection, an error, or the mode changes */
+        char n[64] = "";
+        while (g_mode == M_WAKE && g_sat) {
+            errno = 0;
+            int r = read_line(fd, line, sizeof line);
+            if (r < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) continue;   /* 1 s receive timeout */
+                alog("openWakeWord connection lost");
+                break;
+            }
+            char type[48];
+            jstr(line, "type", type, sizeof type);
+            long dlen = jint(line, "data_length", 0), plen = jint(line, "payload_length", 0);
+            data[0] = 0;
+            if (dlen > 0 && dlen < (long)sizeof data) { if (read_full(fd, data, dlen)) break; data[dlen] = 0; }
+            else if (dlen > 0) break;
+            if (plen > 0) { static char skip[4096]; long k = plen; int bad = 0; while (k > 0) { int c = k > 4096 ? 4096 : (int)k; if (read_full(fd, skip, c)) { bad = 1; break; } k -= c; } if (bad) break; }
+            if (!strcmp(type, "detection")) { jstr(data[0] ? data : line, "name", n, sizeof n); break; }
+            if (!strcmp(type, "error")) { char t[200]; jstr(data[0] ? data : line, "text", t, sizeof t); alog("openWakeWord error: %s", t); sleep_ms(2000); break; }
+        }
+        pthread_mutex_lock(&g_wwlock); g_ww = -1; pthread_mutex_unlock(&g_wwlock);
+        shutdown(fd, SHUT_RDWR);
+        close(fd);
+        if (n[0]) on_wake(n);
+    }
+    return NULL;
+}
+
 static const char INFO[] =
     "{\"satellite\":{\"name\":\"홈캠\",\"attribution\":{\"name\":\"homecam\",\"url\":\"https://github.com/hee6635/homecam\"},"
     "\"installed\":true,\"description\":\"홈캠 카메라 음성 비서\",\"version\":\"1.0.0\",\"area\":null,"
@@ -448,37 +588,32 @@ static void serve(int fd)
 
         if (!strcmp(type, "describe")) send_event("info", INFO, NULL, 0);
         else if (!strcmp(type, "ping")) { char t[128]; jstr(data, "text", t, sizeof t); char d[200]; snprintf(d, sizeof d, "{\"text\":\"%s\"}", t); send_event("pong", t[0] ? d : NULL, NULL, 0); }
-        else if (!strcmp(type, "run-satellite")) { alog("run-satellite"); send_run_pipeline(); }
-        else if (!strcmp(type, "pause-satellite")) { alog("pause-satellite"); g_stream = 0; }
-        else if (!strcmp(type, "detection")) { char n[64]; jstr(data, "name", n, sizeof n); alog("wake word: %s", n); fx(FX_LISTEN); chime(); }
+        else if (!strcmp(type, "run-satellite")) { alog("run-satellite"); g_sat = 1; }
+        else if (!strcmp(type, "pause-satellite")) { alog("pause-satellite"); g_sat = 0; back_to_wake("paused"); }
         else if (!strcmp(type, "voice-stopped")) { if (g_fx == FX_LISTEN) fx(FX_THINK); }
-        else if (!strcmp(type, "transcript")) { char t[512]; jstr(data, "text", t, sizeof t); alog("heard: %s", t); if (g_fx != FX_THINK) fx(FX_THINK); }
+        else if (!strcmp(type, "transcript")) {
+            char t[512]; jstr(data, "text", t, sizeof t); alog("heard: %s", t);
+            g_stream = 0;                                     /* HA has the question */
+            if (g_mode == M_ASK && g_fx != FX_THINK) fx(FX_THINK);
+        }
         else if (!strcmp(type, "synthesize")) { char t[1024]; jstr(data, "text", t, sizeof t); alog("answer: %s", t); }
         else if (!strcmp(type, "audio-start")) {
             g_in_rate = (int)jint(data, "rate", 22050); g_in_width = (int)jint(data, "width", 2); g_in_ch = (int)jint(data, "channels", 1);
             if (g_in_rate < 4000 || g_in_rate > 96000) g_in_rate = 22050;
             g_pos = 0; g_prev = 0; g_tts_ended = 0; g_tts_active = 1;
-            if (g_fx == FX_LISTEN || g_fx == FX_THINK) fx(FX_SPEAK);
+            if (g_mode == M_ASK) { g_ans = 1; fx(FX_SPEAK); }
             alog("answer audio %d Hz %d-bit %d ch", g_in_rate, g_in_width * 8, g_in_ch);
         }
         else if (!strcmp(type, "audio-chunk")) { if (g_tts_active && got) tts_audio(payload, got); }
         else if (!strcmp(type, "audio-stop")) { g_tts_ended = 1; g_tts_active = 0; pthread_mutex_lock(&g_rlock); pthread_cond_signal(&g_rcond); pthread_mutex_unlock(&g_rlock); }
         else if (!strcmp(type, "error")) {
-            /* after an error HA does not restart the pipeline by itself. Errors in a row (a
-             * broken pipeline setting) back off up to 30 s and are logged once per streak */
-            static long last_err; static int backoff = 500, streak;
-            char t[256]; jstr(data, "text", t, sizeof t);
-            long now = now_ms();
-            if (now - last_err > 60000) { backoff = 500; streak = 0; }
-            if (!streak++) alog("error: %s", t);
-            else if (streak == 5) alog("error repeats, retrying more slowly: %s", t);
-            last_err = now;
-            fx(FX_IDLE);
-            if (g_stream) { sleep_ms(backoff); send_run_pipeline(); }
-            backoff = backoff * 2 > 30000 ? 30000 : backoff * 2;
+            /* the question failed (nothing heard, agent error...): back to the wake word */
+            char t[256], c[64]; jstr(data, "text", t, sizeof t); jstr(data, "code", c, sizeof c);
+            alog("error: %s %s", c, t);
+            back_to_wake("error");
         }
         else if (!strcmp(type, "transcribe") || !strcmp(type, "detect") || !strcmp(type, "voice-started") ||
-                 !strcmp(type, "pong")) {}
+                 !strcmp(type, "detection") || !strcmp(type, "pong")) {}
         else alog("event %s", type);
     }
 out:
@@ -491,10 +626,13 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_IGN);                       /* cue scripts reap themselves */
     load_libs();
+    read_conf();
+    alog("wake word %s via openWakeWord %s:%d", g_wake_name, g_wake_host, g_wake_port);
     g_t0 = now_ms();
-    pthread_t t1, t2;
+    pthread_t t1, t2, t3;
     pthread_create(&t1, NULL, ev_thread, NULL);
     pthread_create(&t2, NULL, spk_thread, NULL);
+    pthread_create(&t3, NULL, ww_thread, NULL);
     int ls = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -520,8 +658,10 @@ int main(int argc, char **argv)
         g_stream = 0;
         serve(fd);
         pthread_mutex_lock(&g_wlock);
-        if (g_fd == fd) g_fd = -1;
+        int mine = g_fd == fd;
+        if (mine) g_fd = -1;
         pthread_mutex_unlock(&g_wlock);
+        if (mine) { g_sat = 0; back_to_wake("HA disconnected"); }
         g_stream = 0;
         close(fd);
     }
