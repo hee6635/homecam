@@ -478,6 +478,8 @@ static void jstr(const char *j, const char *key, char *out, int max)
 static void on_wake(const char *name)
 {
     if (g_mode != M_WAKE) return;
+    /* test mode (touch /tmp/assist_test): chime only, no question, keep listening for the wake word */
+    if (access("/tmp/assist_test", F_OK) == 0) { alog("wake word (test): %s", name); chime(); return; }
     if (!g_sat || g_fd < 0) { alog("wake word %s, but HA is not connected", name); return; }
     alog("wake word: %s", name);
     g_ans = 0;
