@@ -53,8 +53,9 @@ object Talk {
     private const val LIMIT_LO = 3000f
     /** AEC3 한 번에 다루는 길이 (10 ms) */
     private const val F10 = RATE / 100
-    /** AEC3 에 내 목소리를 메아리보다 이만큼 먼저 넣어 줌 (30 ms; delay 찾기가 조금 틀려도 AEC3 가 맞춤) */
-    private const val AEC3_LEAD = RATE * 30 / 1000
+    /** AEC3 에 내 목소리를 메아리보다 이만큼 먼저 넣어 줌. 30 ms 로는 AEC3 가 지연을 못 잡음 (aec3 delay 0,
+     *  erle 0.2): delay 찾기가 그보다 틀리면 메아리가 먼저 와서 못 뺌. 넉넉히 120 ms (AEC3 는 수백 ms 까지 맞춤) */
+    private const val AEC3_LEAD = RATE * 120 / 1000
 
     val active get() = running
 
@@ -138,7 +139,8 @@ object Talk {
                     val a = ByteArray(8192)
                     val pcm = ShortArray(8192 + F10)
                     val ah = if (useAec3 && Aec3.ok) runCatching { Aec3.create(RATE) }.getOrDefault(0L) else 0L
-                    ec.bypass = ah != 0L
+                    // 기존 방식이 먼저 대부분을 빼고, AEC3 는 남은 것(스피커 찌그러짐 등)을 마저 줄임
+                    ec.bypass = false
                     val capQ = ShortArray(8192 + F10)
                     val capP = LongArray(8192 + F10)
                     var capN = 0
@@ -183,7 +185,10 @@ object Talk {
                                     for (k in 0 until F10) {
                                         val p = capP[off + k]
                                         val r = if (p >= 0) ec.refAt(p - ec.delay + AEC3_LEAD) else 0.toShort()
-                                        rf[k] = r; re += r * r.toDouble()
+                                        rf[k] = r
+                                        // 재는 건 메아리가 실제로 오는 때 기준
+                                        val r0 = if (p >= 0) ec.refAt(p - ec.delay).toDouble() else 0.0
+                                        re += r0 * r0
                                         cf[k] = capQ[off + k]; before += cf[k] * cf[k].toDouble()
                                     }
                                     Aec3.render(ah, rf)
@@ -230,7 +235,7 @@ object Talk {
                     ec.remember()
                     val echoInfo = if (ah != 0L) {
                         val db = if (aOut > 0) 10 * kotlin.math.log10((aIn + 1) / (aOut + 1)) else 0.0
-                        val st = String.format(java.util.Locale.US, "AEC3 echo cut %.1f dB (erle %.1f, aec3 delay %d ms); search %s",
+                        val st = String.format(java.util.Locale.US, "AEC3 extra cut %.1f dB (erle %.1f, aec3 delay %d ms); old %s",
                             db, Aec3.erle(ah), Aec3.delayMs(ah), ec.stats())
                         Aec3.destroy(ah)
                         st
