@@ -11,6 +11,7 @@ KEEP=$(jq -r .keep_days $O)
 ONLY=$(jq -r .only_veranda $O)
 W=$(jq -r .width $O)
 CRF=$(jq -r .crf $O)
+export TZ=$(jq -r '.timezone // "Asia/Seoul"' $O)   # the container runs in UTC otherwise
 OUT=/media/timelapse
 RAW=/data/raw
 HR=/data/hours
