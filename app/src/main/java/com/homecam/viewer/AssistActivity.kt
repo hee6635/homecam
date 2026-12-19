@@ -41,8 +41,32 @@ class AssistActivity : Activity() {
         build()
     }
 
-    override fun onResume() { super.onResume(); ui.post(tick) }
-    override fun onPause() { ui.removeCallbacks(tick); super.onPause() }
+    override fun onResume() { super.onResume(); ui.post(tick); ui.post(countdown) }
+    override fun onPause() { ui.removeCallbacks(tick); ui.removeCallbacks(countdown); super.onPause() }
+
+    /** 도는 타이머: 남은 시간 칸과 끝나는 시각(ms) — 1초마다 다시 씀 */
+    private val running = ArrayList<Pair<TextView, Long>>()
+    private val countdown = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            for ((v, end) in running) v.text = remainText(end - now)
+            ui.postDelayed(this, 1000)
+        }
+    }
+
+    private fun remainText(ms: Long): String {
+        if (ms <= 0) return "곧 울려요"
+        val s = (ms + 999) / 1000
+        return if (s >= 3600) String.format(java.util.Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+        else String.format(java.util.Locale.US, "%d:%02d", s / 60, s % 60)
+    }
+
+    /** 타이머 하나: 시작 기록 + 끝남/취소 기록, 그리고 그때 한 말 */
+    private class Tm(val day: String, val time: String, val startMs: Long, val raw: String, val name: String, val sec: Long, val why: String) {
+        var state = ""          // "" 도는 중, "done" 끝남, "cancel" 취소
+        var endTime = ""
+        val endMs get() = startMs + sec * 1000
+    }
 
     private val tick = object : Runnable {
         override fun run() { load(""); ui.postDelayed(this, 5000) }
@@ -242,8 +266,12 @@ class AssistActivity : Activity() {
     /** 저장된 전체 기록으로 대화·타이머 목록을 그림. tests = 최근 테스트 띠링 수 (null: 모름) */
     private fun showHist(tests: Int?) {
         val list = ArrayList<Talk>()
-        val tm = ArrayList<Pair<String, String>>()
+        val tm = ArrayList<Tm>()
         var cur: Talk? = null
+        var lastHeard = ""
+        val fmt = java.text.SimpleDateFormat("yyyyMMddHHmmss", java.util.Locale.US)
+        /** 끝남/취소 기록에 맞는 도는 타이머 (같은 이름 먼저, 없으면 가장 오래된 것) */
+        fun match(name: String) = tm.firstOrNull { it.state == "" && it.raw == name } ?: tm.firstOrNull { it.state == "" }
         for (l in hist) {
             if (l.length < 17) continue
             val day = l.substring(0, 8)
@@ -256,6 +284,7 @@ class AssistActivity : Activity() {
                 m.startsWith("heard: ") -> {
                     if (cur != null && cur.heard.isNotEmpty()) { cur = Talk(day, t).apply { follow = true }; list.add(cur) }
                     cur?.heard = m.removePrefix("heard: ")
+                    lastHeard = m.removePrefix("heard: ")
                 }
                 m.startsWith("answer: ") -> cur?.answer = m.removePrefix("answer: ")
                 m.startsWith("error: ") -> cur?.error = m.removePrefix("error: ")
@@ -265,9 +294,15 @@ class AssistActivity : Activity() {
                     if (cur != null && cur.follow && cur.heard.isEmpty() && cur.error.isEmpty()) list.remove(cur) else cur?.end = why
                     cur = null
                 }
-                m.startsWith("timer started: ") -> tm.add("${dayText(day)} $t" to "⏱ 시작 · " + timerText(m.removePrefix("timer started: ")))
-                m.startsWith("timer finished: ") -> tm.add("${dayText(day)} $t" to "🔔 끝남 · " + m.removePrefix("timer finished: ").let { if (it == "-") "타이머" else it })
-                m.startsWith("timer cancelled: ") -> tm.add("${dayText(day)} $t" to "✕ 취소 · " + m.removePrefix("timer cancelled: ").ifEmpty { "타이머" })
+                m.startsWith("timer started: ") -> {
+                    val s = m.removePrefix("timer started: ")
+                    val r = Regex("""^(.*) \((\d+) s\)$""").find(s)
+                    val raw = r?.groupValues?.get(1) ?: s
+                    val start = runCatching { fmt.parse(l.substring(0, 8) + l.substring(9, 15))!!.time }.getOrDefault(0L)
+                    tm.add(Tm(day, t, start, raw, if (raw == "-") "타이머" else raw, r?.groupValues?.get(2)?.toLong() ?: 0, lastHeard))
+                }
+                m.startsWith("timer finished: ") -> match(m.removePrefix("timer finished: "))?.apply { state = "done"; endTime = t }
+                m.startsWith("timer cancelled: ") -> match(m.removePrefix("timer cancelled: ").ifEmpty { "-" })?.apply { state = "cancel"; endTime = t }
             }
         }
         val asked = list.count { it.heard.isNotEmpty() }
@@ -279,9 +314,39 @@ class AssistActivity : Activity() {
             "\n질문 없이 끝난 건 잘못 알아들었을 수 있어요"
 
         timers.removeAllViews()
+        running.clear()
         if (tm.isEmpty()) timers.addView(text("아직 없어요 · \"홈캠, 5분 타이머\"처럼 말해 보세요", 13f, SUB))
-        tm.asReversed().take(10).forEach { (t, s) ->
-            timers.addView(text("$t  $s", 14f).apply { setPadding(0, dp(4), 0, dp(4)) })
+        val now = System.currentTimeMillis()
+        // 도는 것 먼저, 그다음 최근 순
+        val shownTm = tm.asReversed().sortedBy { if (it.state == "" && it.endMs > now - 60_000) 0 else 1 }.take(10)
+        for ((i, k) in shownTm.withIndex()) {
+            if (i > 0) timers.addView(View(this).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+            val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+            val len = lenText(k.sec)
+            val live = k.state == "" && k.endMs > now - 60_000
+            val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            top.addView(text(when {
+                live -> "⏳ ${k.name} · $len"
+                k.state == "done" -> "🔔 ${k.name} · $len"
+                k.state == "cancel" -> "✕ ${k.name} · $len · 취소"
+                else -> "⏱ ${k.name} · $len"
+            }, 15f, if (live) Color.WHITE else 0xFFCFD6E0.toInt(), live), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (live) {
+                val cd = text(remainText(k.endMs - now), 22f, 0xFFFFB347.toInt(), true)
+                top.addView(cd)
+                running += cd to k.endMs
+            }
+            box.addView(top)
+            // 무슨 알림인지: 맞출 때 한 말
+            if (k.why.isNotEmpty()) box.addView(text("🗣 \"${k.why}\"", 13f, 0xFFB8C8FF.toInt()).apply { setPadding(0, dp(3), 0, 0) })
+            val endClock = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(k.endMs))
+            box.addView(text("${dayText(k.day)} ${k.time} 시작 · " + when {
+                live -> "$endClock 에 울려요"
+                k.state == "done" -> "${k.endTime} 울림"
+                k.state == "cancel" -> "${k.endTime} 취소"
+                else -> "$endClock 끝났을 시간 (기록 없음)"
+            } + if (k.sec == 0L) " · 시각을 정한 알림은 아직 못 해서 바로 울렸어요" else "", 12f, SUB).apply { setPadding(0, dp(3), 0, 0) })
+            timers.addView(box)
         }
 
         talks.removeAllViews()
@@ -326,17 +391,11 @@ class AssistActivity : Activity() {
         return when (d) { today -> "오늘 · "; yest -> "어제 · "; else -> "" } + "$md ($wd)"
     }
 
-    /** "안녕 알림 (120 s)" -> "안녕 알림 · 2분" */
-    private fun timerText(s: String): String {
-        val m = Regex("""^(.*) \((\d+) s\)$""").find(s) ?: return s
-        val name = m.groupValues[1].let { if (it == "-") "타이머" else it }
-        val sec = m.groupValues[2].toLong()
-        val len = when {
-            sec >= 3600 -> "${sec / 3600}시간" + if (sec % 3600 >= 60) " ${sec % 3600 / 60}분" else ""
-            sec >= 60 -> "${sec / 60}분" + if (sec % 60 > 0) " ${sec % 60}초" else ""
-            else -> "${sec}초"
-        }
-        return "$name · $len"
+    /** 120 -> "2분" */
+    private fun lenText(sec: Long) = when {
+        sec >= 3600 -> "${sec / 3600}시간" + if (sec % 3600 >= 60) " ${sec % 3600 / 60}분" else ""
+        sec >= 60 -> "${sec / 60}분" + if (sec % 60 > 0) " ${sec % 60}초" else ""
+        else -> "${sec}초"
     }
 
     private fun errText(e: String) = when {
