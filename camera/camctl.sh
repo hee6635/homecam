@@ -270,7 +270,7 @@ case "$1" in
         case "$2" in
             listen) rm -f $FL; led_rgb 1 ;;
             speak)  rm -f $FL; usleep 100000; led_rgb 1 ;;
-            done)   rm -f $FL; usleep 100000; led_apply ;;
+            done)   rm -f $FL; usleep 100000; led_apply; touch /tmp/assist_done ;;   # camidle: idle again in 30 s
             think)
                 echo $$ > $FL
                 (   # blink while thinking; give up after 30 s

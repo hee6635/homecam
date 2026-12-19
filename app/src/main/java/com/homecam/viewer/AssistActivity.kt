@@ -104,9 +104,43 @@ class AssistActivity : Activity() {
         label(body, "대화 기록 (최근 순)")
         talks = group(body)
 
+        body.setPadding(dp(16), dp(4), dp(16), dp(96))
         val scroll = ScrollView(this).apply { addView(body) }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        setContentView(root)
+        val frame = android.widget.FrameLayout(this)
+        frame.addView(root)
+
+        // ── 떠 있는 아래 탭: 실시간 · 녹화영상 · AI 비서 · 설정 (녹화영상 화면과 같은 모양)
+        val nav = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(0xF2161F2C.toInt(), 28, 0xFF263345.toInt())
+            elevation = dp(10).toFloat()
+        }
+        fun navItem(res: Int, label: String, on: Boolean, onClick: () -> Unit) {
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setOnClickListener { onClick() }
+            }
+            val c = if (on) Color.WHITE else 0xFF7D8A9C.toInt()
+            col.addView(android.widget.ImageView(this).apply { setImageResource(res); imageTintList = ColorStateList.valueOf(c) }, LinearLayout.LayoutParams(dp(20), dp(20)))
+            col.addView(text(label, 10f, c, on))
+            nav.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        }
+        navItem(R.drawable.ic_videocam, "실시간", false) { finish() }
+        navItem(R.drawable.ic_folder, "녹화영상", false) {
+            startActivity(android.content.Intent(this, PlaybackActivity::class.java))
+            finish()
+        }
+        navItem(R.drawable.ic_assistant, "AI 비서", true) { }
+        navItem(R.drawable.ic_settings, "설정", false) {
+            startActivity(android.content.Intent(this, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("open", "settings"))
+            finish()
+        }
+        frame.addView(nav, android.widget.FrameLayout.LayoutParams(dp(300), dp(56), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(16) })
+        setContentView(frame)
     }
 
     private fun load(query: String) {

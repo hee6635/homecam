@@ -117,7 +117,7 @@ class MainActivity : Activity() {
         sizeIcons(findViewById(R.id.title), 21)
         listOf(R.id.actTalk, R.id.actShot, R.id.actRec, R.id.actSay, R.id.actLight, R.id.actPreset)
             .forEach { sizeIcons(findViewById(it), 20) }
-        listOf(R.id.navLive, R.id.navPlayback, R.id.navSettings).forEach { sizeIcons(findViewById(it), 24) }
+        listOf(R.id.navLive, R.id.navPlayback, R.id.navAssist, R.id.navSettings).forEach { sizeIcons(findViewById(it), 24) }
 
         // 방향 조종: 큰 조이스틱, 전체화면 작은 조이스틱, 영상 끌기
         findViewById<JoystickView>(R.id.joystick).onDirection = ::ptzHold
@@ -175,6 +175,9 @@ class MainActivity : Activity() {
         findViewById<View>(R.id.navSettings).setOnClickListener { showSettings() }
         findViewById<View>(R.id.navPlayback).setOnClickListener {
             startActivity(android.content.Intent(this, PlaybackActivity::class.java))
+        }
+        findViewById<View>(R.id.navAssist).setOnClickListener {
+            startActivity(android.content.Intent(this, AssistActivity::class.java))
         }
 
         // 아직 준비 중인 기능
@@ -1345,11 +1348,6 @@ class MainActivity : Activity() {
                 prefs.haToken = haToken.text.toString()
                 startActivity(android.content.Intent(this@MainActivity, MotionActivity::class.java))
             }
-        })
-        box.addView(android.widget.Button(this).apply {
-            text = "AI 비서 (대화 기록 · 타이머)  ›"
-            isAllCaps = false
-            setOnClickListener { startActivity(android.content.Intent(this@MainActivity, AssistActivity::class.java)) }
         })
         box.addView(android.widget.Button(this).apply {
             text = "홈어시스턴트 기기 연결  ›"

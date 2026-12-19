@@ -391,13 +391,17 @@ class PlaybackActivity : Activity() {
         }
         navItem(R.drawable.ic_videocam, "실시간", false) { finish() }
         navItem(R.drawable.ic_folder, "녹화영상", true) { scroll.smoothScrollTo(0, 0) }
+        navItem(R.drawable.ic_assistant, "AI 비서", false) {
+            startActivity(Intent(this, AssistActivity::class.java))
+            finish()
+        }
         navItem(R.drawable.ic_settings, "설정", false) {
             startActivity(Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra("open", "settings"))
             finish()
         }
-        frame.addView(nav, FrameLayout.LayoutParams(dp(240), dp(56), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(16) })
+        frame.addView(nav, FrameLayout.LayoutParams(dp(300), dp(56), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(16) })
 
         // ── 고르기 모드 아래 줄
         selBar = LinearLayout(this).apply {

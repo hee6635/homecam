@@ -402,6 +402,12 @@
             android:text="녹화영상" />
 
         <TextView
+            android:id="@+id/navAssist"
+            style="@style/NavItem"
+            android:drawableTop="@drawable/ic_assistant"
+            android:text="AI 비서" />
+
+        <TextView
             android:id="@+id/navSettings"
             style="@style/NavItem"
             android:drawableTop="@drawable/ic_settings"

@@ -34,8 +34,13 @@ while :; do
         [ -f /tmp/cam_sleep ] && $CTL resume
         continue
     fi
-    # the voice assistant woke it up (camctl.sh assist think): count the idle time again
-    if [ -f /tmp/assist_woke ]; then rm -f /tmp/assist_woke; last_seen=$now; acted=0; fi
+    # the voice assistant woke it up (camctl.sh assist think): count the idle time again, and once
+    # the talk is over (camctl.sh assist done) go back to the idle position 30 s later
+    if [ -f /tmp/assist_woke ]; then rm -f /tmp/assist_woke; last_seen=$now; acted=0; woke=1; fi
+    if [ -f /tmp/assist_done ]; then
+        rm -f /tmp/assist_done
+        if [ "$woke" = 1 ]; then woke=0; acted=0; last_seen=$((now - ${idle_delay:-120} + 30)); fi
+    fi
     [ $acted -eq 1 ] && continue
     [ $((now - last_seen)) -lt "${idle_delay:-120}" ] && continue
     acted=1
