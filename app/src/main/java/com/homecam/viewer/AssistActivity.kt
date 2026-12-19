@@ -219,7 +219,7 @@ class AssistActivity : Activity() {
         val test = j.optBoolean("test")
         val wake = j.optString("wake")
         status.text = (if (running) "● 켜짐" else "○ 꺼짐 (비서 프로그램이 안 돌아요)") +
-            " · 호출어 " + when (wake) { "home_cam_ko" -> "홈캠 (한국어)"; "home_cam" -> "홈캠 (영어 발음)"; "hey_jarvis" -> "헤이 자비스"; else -> wake }
+            " · 호출어 " + when (wake) { "home_cam_ko" -> "홈캠 (한국어)"; "home_cam_kids" -> "홈캠 (아이 목소리 포함)"; "home_cam" -> "홈캠 (영어 발음)"; "hey_jarvis" -> "헤이 자비스"; else -> wake }
         status.setTextColor(if (running) Color.WHITE else 0xFFFF9A8A.toInt())
         val rec = j.optBoolean("rec")
         val recS = j.optInt("rec_s")
