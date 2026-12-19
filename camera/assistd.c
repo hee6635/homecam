@@ -178,6 +178,7 @@ static volatile int g_mode = M_WAKE;
 static volatile int g_sat;                      /* HA sent run-satellite (not paused) */
 static volatile long g_ask_since;
 static volatile int g_ans;                      /* the answer to this question has started */
+static void fx_heard(void);
 static char g_wake_host[64] = "192.168.50.243", g_wake_name[64] = "hey_jarvis";
 static int g_wake_port = 10400;
 
@@ -317,6 +318,7 @@ static int on_mic(int *user, void *buf)
             if (g_loud >= g_mic_rate * 30 / 100) {
                 g_fwait = 0;
                 alog("follow-up: speech (room %.0f, limit %.0f)", base, thr);
+                fx_heard();
                 send_run_pipeline();
                 char data[96];
                 snprintf(data, sizeof data, "{\"rate\":%d,\"width\":2,\"channels\":1,\"timestamp\":%ld}", g_mic_rate, now_ms() - g_t0);
@@ -439,14 +441,16 @@ static int talk_connect(void)
     return fd;
 }
 
-/* ───────────── cues: LED and motion (camctl.sh assist listen|think|speak|done) ───────────── */
-enum { FX_IDLE, FX_LISTEN, FX_THINK, FX_SPEAK };
+/* ───────────── cues: LED and motion (camctl.sh assist listen|heard|think|speak|done) ─────────────
+ * listen = wake word heard, ready (blue) → heard = someone is talking (orange) → think (blinking)
+ * → speak (blue) → done */
+enum { FX_IDLE, FX_LISTEN, FX_THINK, FX_SPEAK, FX_HEARD };
 static volatile int g_fx;
 static void fx(int state)
 {
-    static const char *const arg[] = { "done", "listen", "think", "speak" };
+    static const char *const arg[] = { "done", "listen", "think", "speak", "heard" };
     if (state == g_fx) return;
-    if (state == FX_THINK && g_fx == FX_LISTEN) cue_think();   /* got the question: one ding while it thinks */
+    if (state == FX_THINK && (g_fx == FX_LISTEN || g_fx == FX_HEARD)) cue_think();   /* got the question: one ding while it thinks */
     g_fx = state;
     pid_t p = fork();
     if (p == 0) {
@@ -456,6 +460,9 @@ static void fx(int state)
         _exit(127);
     }
 }
+
+/* speech started while waiting for the question: orange */
+static void fx_heard(void) { if (g_mode == M_ASK && g_fx == FX_LISTEN) fx(FX_HEARD); }
 
 /* the question is over (answered, failed or timed out): listen for the wake word again */
 static void back_to_wake(const char *why)
@@ -741,7 +748,8 @@ static void serve(int fd)
         else if (!strcmp(type, "ping")) { char t[128]; jstr(data, "text", t, sizeof t); char d[200]; snprintf(d, sizeof d, "{\"text\":\"%s\"}", t); send_event("pong", t[0] ? d : NULL, NULL, 0); }
         else if (!strcmp(type, "run-satellite")) { alog("run-satellite"); g_sat = 1; }
         else if (!strcmp(type, "pause-satellite")) { alog("pause-satellite"); g_sat = 0; back_to_wake("paused"); }
-        else if (!strcmp(type, "voice-stopped")) { if (g_fx == FX_LISTEN) fx(FX_THINK); }
+        else if (!strcmp(type, "voice-started")) fx_heard();
+        else if (!strcmp(type, "voice-stopped")) { if (g_fx == FX_LISTEN || g_fx == FX_HEARD) fx(FX_THINK); }
         else if (!strcmp(type, "transcript")) {
             char t[512]; jstr(data, "text", t, sizeof t); alog("heard: %s", t);
             g_stream = 0;                                     /* HA has the question */
