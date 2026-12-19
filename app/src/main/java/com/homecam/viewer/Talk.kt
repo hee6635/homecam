@@ -44,8 +44,15 @@ object Talk {
     @Volatile private var lastSpoke = 0L
     /** 내가 말하는 동안과 끝난 뒤 이 시간까지 카메라 소리를 줄임 (카메라 스피커 → 마이크 → 폰까지 걸리는 시간 + 방 울림) */
     private const val DUCK_TAIL_MS = 700L
-    /** 그때 카메라 소리 크기 (0.2 = 약 -14 dB). 상대 목소리는 작게라도 들리고, 말을 멈추면 바로 원래대로 */
-    private const val DUCK_GAIN = 0.2f
+    /** 그때 카메라 소리 크기 (0.35 = 약 -9 dB). 상대 목소리는 작게라도 들리고, 말을 멈추면 바로 원래대로 */
+    private const val DUCK_GAIN = 0.35f       // 메아리가 거의 빠지니(48 dB) 덜 줄여서 상대 목소리를 살림
+    /** 폰 스피커가 방금 튼 소리 크기 (폰 마이크로 새는 것 구분용). 폰 재생 지연(최대 100 ms)보다 넉넉히 유지 */
+    @Volatile private var playPeak = 0.0
+    @Volatile private var playPeakAt = 0L
+    @Volatile private var leakFrames = 0L
+    private const val PLAY_HOLD_MS = 250L
+    /** 폰 마이크가 이 비율보다 작게 들으면 폰 스피커에서 샌 소리로 봄 */
+    private const val LEAK = 0.3
     /** 고음 깎기 (2단, 약 2 kHz 위를 줄임; 16 kHz 에서 1-exp(-2π·2000/16000)) */
     private const val LP_A = 0.544f
     /** 튀는 소리 상한: 평소엔 아주 큰 것만, 내가 말하는 동안엔 낮게 */
@@ -72,6 +79,7 @@ object Talk {
         if (running) return
         running = true
         sentDropped = 0
+        leakFrames = 0; playPeak = 0.0; playPeakAt = 0L
         val am = ctx.getSystemService(AudioManager::class.java)
         Thread {
             var err: String? = null
@@ -228,6 +236,13 @@ object Talk {
                                 pcm[i] = y.coerceIn(-32768f, 32767f).toInt().toShort()
                             }
                             if (duck < 0.5f) duckedSamples += m
+                            if (m > 0) {
+                                var ps = 0.0
+                                for (i in 0 until m) ps += pcm[i] * pcm[i].toDouble()
+                                val pr = sqrt(ps / m)
+                                val nowP = System.currentTimeMillis()
+                                if (pr >= playPeak || nowP - playPeakAt >= PLAY_HOLD_MS) { playPeak = pr; playPeakAt = nowP }
+                            }
                             if (m > 0) t.write(pcm, 0, m)
                             written += m
                         }
@@ -242,9 +257,9 @@ object Talk {
                     } else (if (useAec3) "old canceller (AEC3 not loaded); " else "old canceller; ") + ec.stats()
                     val secs = (System.currentTimeMillis() - t0) / 1000.0
                     lastStats = String.format(java.util.Locale.US,
-                        "talk %.1f s via %s: camera audio in %.1f s, played %.1f s, dropped %.1f s, max phone backlog %d ms; my voice frames dropped %d; ducked %.1f s, limited %.1f s; %s",
+                        "talk %.1f s via %s: camera audio in %.1f s, played %.1f s, dropped %.1f s, max phone backlog %d ms; my voice frames dropped %d; ducked %.1f s, limited %.1f s, phone-speaker leak ignored %.1f s; %s",
                         secs, if (Remote.via) "tailscale" else "home", bytesIn / RATE.toDouble(), written / RATE.toDouble(), dropped / RATE.toDouble(),
-                        maxBacklog * 1000 / RATE, sentDropped, duckedSamples / RATE.toDouble(), limited / RATE.toDouble(), echoInfo)
+                        maxBacklog * 1000 / RATE, sentDropped, duckedSamples / RATE.toDouble(), limited / RATE.toDouble(), leakFrames / RATE.toDouble(), echoInfo)
                     running = false
                 }.apply { start() }
                 // 내 목소리 보내기 (말할 때만; 조용할 땐 0 을 보내 카메라 스피커 잡음을 막음)
@@ -260,7 +275,12 @@ object Talk {
                     val rms = sqrt(sum / n)
                     floor = if (rms < floor) rms else floor * 0.995 + rms * 0.005   // 주변 소음 수준
                     val now = System.currentTimeMillis()
-                    if (rms > maxOf(600.0, floor * 3)) hangUntil = now + HANG_MS
+                    // 폰 스피커로 나오는 상대 목소리가 폰 마이크로 새어 들어온 걸 '내가 말함'으로 착각하지 않게:
+                    // 방금 튼 소리가 크면 그만큼 기준을 올림 (착각하면 상대 소리를 줄이고 카메라로 되돌려 보냄)
+                    val pl = if (now - playPeakAt < PLAY_HOLD_MS) playPeak else 0.0
+                    val base = maxOf(600.0, floor * 3)
+                    if (rms > base && rms <= pl * LEAK) leakFrames += n
+                    if (rms > maxOf(base, pl * LEAK)) hangUntil = now + HANG_MS
                     speaking = now < hangUntil
                     if (speaking) lastSpoke = now
                     val frame = ByteArray(n)
