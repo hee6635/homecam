@@ -46,6 +46,11 @@ object Talk {
     private const val DUCK_TAIL_MS = 700L
     /** 그때 카메라 소리 크기 (0.2 = 약 -14 dB). 상대 목소리는 작게라도 들리고, 말을 멈추면 바로 원래대로 */
     private const val DUCK_GAIN = 0.2f
+    /** 고음 깎기 (2단, 약 2 kHz 위를 줄임; 16 kHz 에서 1-exp(-2π·2000/16000)) */
+    private const val LP_A = 0.544f
+    /** 튀는 소리 상한: 평소엔 아주 큰 것만, 내가 말하는 동안엔 낮게 */
+    private const val LIMIT_HI = 16000f
+    private const val LIMIT_LO = 3000f
 
     val active get() = running
 
@@ -134,6 +139,10 @@ object Talk {
                     var bytesIn = 0L
                     var duck = 1f
                     var duckedSamples = 0L
+                    var lp1 = 0f
+                    var lp2 = 0f
+                    var env = 0f
+                    var limited = 0L
                     val t0 = System.currentTimeMillis()
                     try {
                         while (running) {
@@ -155,10 +164,21 @@ object Talk {
                             if (backlog > RATE * MAX_BACKLOG_MS / 1000 || din.available() > RATE * MAX_BACKLOG_MS / 1000) { dropped += n; continue }
                             // 울림 제거가 덜 맞을 때 (TV 소리, 방이 바뀜) 남는 내 목소리를 마저 줄임: 내가 말하는 동안과
                             // 끝나고 잠깐은 카메라 소리를 작게, 그 뒤엔 천천히 원래대로 (뚝 끊기지 않게)
+                            // 카메라의 작은 스피커로 나온 내 목소리는 찢어져서(고음 쪽이 날카로움) 돌아옴:
+                            // 줄이는 동안엔 고음도 깎고, 그래도 크게 튀는 소리는 위를 눌러 둠
                             val target = if (System.currentTimeMillis() - lastSpoke < DUCK_TAIL_MS) DUCK_GAIN else 1f
                             for (i in 0 until n) {
                                 duck += (target - duck) * (if (target < duck) 0.01f else 0.0015f)
-                                pcm[i] = (pcm[i] * duck).toInt().toShort()
+                                val x = pcm[i].toFloat()
+                                lp1 += (x - lp1) * LP_A
+                                lp2 += (lp1 - lp2) * LP_A
+                                val w = (1f - duck) / (1f - DUCK_GAIN)            // 0 = 평소, 1 = 내가 말하는 중
+                                var y = (x + (lp2 - x) * w) * duck
+                                val ay = kotlin.math.abs(y)
+                                env = if (ay > env) env + (ay - env) * 0.5f else env * 0.9995f
+                                val lim = LIMIT_HI + (LIMIT_LO - LIMIT_HI) * w
+                                if (env > lim) { y *= lim / env; limited++ }
+                                pcm[i] = y.coerceIn(-32768f, 32767f).toInt().toShort()
                             }
                             if (duck < 0.5f) duckedSamples += n
                             t.write(pcm, 0, n)
@@ -168,9 +188,9 @@ object Talk {
                     ec.remember()
                     val secs = (System.currentTimeMillis() - t0) / 1000.0
                     lastStats = String.format(java.util.Locale.US,
-                        "talk %.1f s via %s: camera audio in %.1f s, played %.1f s, dropped %.1f s, max phone backlog %d ms; my voice frames dropped %d; ducked %.1f s; %s",
+                        "talk %.1f s via %s: camera audio in %.1f s, played %.1f s, dropped %.1f s, max phone backlog %d ms; my voice frames dropped %d; ducked %.1f s, limited %.1f s; %s",
                         secs, if (Remote.via) "tailscale" else "home", bytesIn / RATE.toDouble(), written / RATE.toDouble(), dropped / RATE.toDouble(),
-                        maxBacklog * 1000 / RATE, sentDropped, duckedSamples / RATE.toDouble(), ec.stats())
+                        maxBacklog * 1000 / RATE, sentDropped, duckedSamples / RATE.toDouble(), limited / RATE.toDouble(), ec.stats())
                     running = false
                 }.apply { start() }
                 // 내 목소리 보내기 (말할 때만; 조용할 땐 0 을 보내 카메라 스피커 잡음을 막음)
