@@ -27,6 +27,8 @@ class AssistActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var stats: TextView
     private lateinit var swTest: Switch
+    private lateinit var swRec: Switch
+    private lateinit var recInfo: TextView
     private lateinit var timers: LinearLayout
     private lateinit var talks: LinearLayout
     private var ignoreSwitch = false
@@ -98,6 +100,20 @@ class AssistActivity : Activity() {
         }
         tr.addView(swTest)
         g1.addView(tr)
+        // 호출어 녹음: 아이들 목소리 등을 홈캠 마이크로 모아 호출어를 다시 학습할 때 씀
+        val rr = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, 0) }
+        val rcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        rcol.addView(text("호출어 녹음", 15f))
+        recInfo = text("켜면 홈캠 마이크로 녹음해요 (최대 10분). '홈캠'을 여러 번 말해 주세요", 12f, SUB)
+        rcol.addView(recInfo)
+        rr.addView(rcol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        swRec = Switch(this).apply {
+            thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(0xFFE5484D.toInt(), 0xFF2C3A4C.toInt()))
+            setOnCheckedChangeListener { _, on -> if (!ignoreSwitch) load(if (on) "rec=1" else "rec=0") }
+        }
+        rr.addView(swRec)
+        g1.addView(rr)
 
         label(body, "타이머")
         timers = group(body)
@@ -173,7 +189,16 @@ class AssistActivity : Activity() {
         status.text = (if (running) "● 켜짐" else "○ 꺼짐 (비서 프로그램이 안 돌아요)") +
             " · 호출어 " + when (wake) { "home_cam_ko" -> "홈캠 (한국어)"; "home_cam" -> "홈캠 (영어 발음)"; "hey_jarvis" -> "헤이 자비스"; else -> wake }
         status.setTextColor(if (running) Color.WHITE else 0xFFFF9A8A.toInt())
-        ignoreSwitch = true; swTest.isChecked = test; ignoreSwitch = false
+        val rec = j.optBoolean("rec")
+        val recS = j.optInt("rec_s")
+        ignoreSwitch = true; swTest.isChecked = test; swRec.isChecked = rec; ignoreSwitch = false
+        val saved = if (recS >= 60) "${recS / 60}분 ${recS % 60}초" else "${recS}초"
+        recInfo.text = when {
+            rec -> "● 녹음 중 · 지금까지 $saved · '홈캠'을 여러 번 말해 주세요 (알아들으면 띠링)"
+            recS > 0 -> "모아 둔 녹음 $saved · 켜면 이어서 녹음해요 (최대 10분씩)"
+            else -> "켜면 홈캠 마이크로 녹음해요 (최대 10분). '홈캠'을 여러 번 말해 주세요"
+        }
+        recInfo.setTextColor(if (rec) 0xFFFF8A8A.toInt() else SUB)
 
         val lines = j.optJSONArray("lines") ?: org.json.JSONArray()
         val list = ArrayList<Talk>()

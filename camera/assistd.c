@@ -236,6 +236,41 @@ static void measure_mic_rate(int len, uint32_t cap_us)
     if (++agree >= 2) { g_mic_rate = cand; agree = 0; alog("mic rate now %d Hz", cand); }
 }
 
+/* wake word recording for training (the app's "호출어 녹음" switch, assist.cgi ?rec=1): while
+ * /tmp/assist_rec exists the camera mic goes as-is (A-law, g_mic_rate) to /tmp/wakerec/HHMMSS-16k.alaw.
+ * Stops by itself after 10 min (RAM: 16 kHz is 9.6 MB). The PC fetches them from httpd :8081/wakerec/ */
+#define REC_DIR "/tmp/wakerec"
+#define REC_MAX_S 600
+static FILE *g_rec;
+static long g_rec_bytes, g_rec_check;
+static void rec_stop(const char *why)
+{
+    if (!g_rec) return;
+    fclose(g_rec); g_rec = NULL;
+    alog("recording stopped (%s): %ld s", why, g_mic_rate ? g_rec_bytes / g_mic_rate : 0);
+}
+static void rec_feed(const uint8_t *d, int n)
+{
+    long t = now_ms();
+    if (t - g_rec_check >= 500) {
+        g_rec_check = t;
+        int want = access("/tmp/assist_rec", F_OK) == 0;
+        if (want && !g_rec) {
+            mkdir(REC_DIR, 0755);
+            char name[80];
+            time_t now = time(NULL); struct tm tm; localtime_r(&now, &tm);
+            snprintf(name, sizeof name, REC_DIR "/%02d%02d%02d-%dk.alaw", tm.tm_hour, tm.tm_min, tm.tm_sec, g_mic_rate / 1000);
+            g_rec = fopen(name, "wb");
+            g_rec_bytes = 0;
+            if (g_rec) alog("recording the mic: %s", name); else alog("recording: cannot open %s", name);
+        } else if (!want && g_rec) rec_stop("switched off");
+    }
+    if (!g_rec) return;
+    fwrite(d, 1, n, g_rec);
+    g_rec_bytes += n;
+    if (g_rec_bytes >= (long)g_mic_rate * REC_MAX_S) { rec_stop("10 min limit"); unlink("/tmp/assist_rec"); unlink("/tmp/assist_test"); }
+}
+
 static int on_mic(int *user, void *buf)
 {
     (void)user;
@@ -245,6 +280,7 @@ static int on_mic(int *user, void *buf)
         uint32_t cap;
         memcpy(&cap, (const uint8_t *)buf + 0x10, 4);
         measure_mic_rate(size - 0x20, cap);
+        rec_feed((const uint8_t *)buf + 0x20, size - 0x20);
         if (g_mode == M_ASK && g_fwait) {
             /* follow-up window: keep 0.5 s of audio. The first 0.8 s only measures the room (TV, the
              * tail of the answer); then speech is 300 ms clearly louder than that */
