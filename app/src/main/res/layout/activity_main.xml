@@ -4,14 +4,14 @@
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#000000"
+    android:background="#F2F2F7"
     android:orientation="vertical">
 
     <!-- 제목 줄 -->
     <FrameLayout
         android:id="@+id/header"
         android:layout_width="match_parent"
-        android:layout_height="54dp">
+        android:layout_height="64dp">
 
         <TextView
             android:id="@+id/title"
@@ -21,11 +21,11 @@
             android:layout_marginStart="18dp"
             android:drawableStart="@drawable/ic_home"
             android:drawablePadding="10dp"
-            android:drawableTint="#FFFFFF"
+            android:drawableTint="#007AFF"
             android:gravity="center_vertical"
             android:text="홈캠"
-            android:textColor="#FFFFFF"
-            android:textSize="18sp"
+            android:textColor="#000000"
+            android:textSize="28sp"
             android:textStyle="bold" />
 
         <ImageButton
@@ -41,7 +41,7 @@
         android:id="@+id/headerLine"
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:background="#38383A" />
+        android:background="#00000000" />
 
     <!-- 상태 줄 -->
     <TextView
@@ -52,7 +52,7 @@
         android:gravity="center"
         android:text="연결 중…"
         android:visibility="gone"
-        android:textColor="#8E8E93"
+        android:textColor="#8A8A8E"
         android:textSize="13sp" />
 
     <!-- 영상 -->

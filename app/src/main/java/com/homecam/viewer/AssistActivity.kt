@@ -76,7 +76,7 @@ class AssistActivity : Activity() {
     private fun round(c: Int, r: Int, stroke: Int = 0) = GradientDrawable().apply {
         setColor(c); cornerRadius = dp(r).toFloat(); if (stroke != 0) setStroke(dp(1), stroke)
     }
-    private fun text(s: String, size: Float, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
+    private fun text(s: String, size: Float, color: Int = Ui.LABEL, bold: Boolean = false) = TextView(this).apply {
         text = s; textSize = size; setTextColor(color); if (bold) typeface = Typeface.DEFAULT_BOLD
     }
     private fun group(parent: LinearLayout) = LinearLayout(this).apply {
@@ -95,18 +95,21 @@ class AssistActivity : Activity() {
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), dp(8), dp(12), dp(8)) }
         top.addView(ImageButton(this).apply {
             setImageResource(R.drawable.ic_back)
-            imageTintList = ColorStateList.valueOf(Color.WHITE)
+            imageTintList = ColorStateList.valueOf(ACCENT)
             background = null
             setOnClickListener { finish() }
         }, LinearLayout.LayoutParams(dp(44), dp(44)))
         val tc = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        tc.addView(text("AI 비서", 22f, bold = true))
+        tc.addView(text("AI 비서", 30f, bold = true))
         tc.addView(text("'홈캠' 하고 부르면 대답하는 음성 비서", 12f, SUB))
         top.addView(tc)
         root.addView(top)
 
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(24)) }
 
+        // 제미나이로 그린 비서 그림
+        body.addView(android.widget.ImageView(this).apply { setImageResource(R.drawable.art_assistant); scaleType = android.widget.ImageView.ScaleType.FIT_CENTER; background = round(PANEL, 14) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(150)).apply { bottomMargin = dp(12) })
         val g1 = group(body)
         status = text("카메라에서 불러오는 중…", 14f)
         g1.addView(status)
@@ -119,7 +122,7 @@ class AssistActivity : Activity() {
         tr.addView(tcol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         swTest = Switch(this).apply {
             thumbTintList = ColorStateList.valueOf(Color.WHITE)
-            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ACCENT, 0xFF3A3A3C.toInt()))
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Ui.GREEN, 0xFFE3E3E8.toInt()))
             setOnCheckedChangeListener { _, on -> if (!ignoreSwitch) load(if (on) "test=1" else "test=0") }
         }
         tr.addView(swTest)
@@ -133,7 +136,7 @@ class AssistActivity : Activity() {
         rr.addView(rcol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         swRec = Switch(this).apply {
             thumbTintList = ColorStateList.valueOf(Color.WHITE)
-            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(0xFFFF453A.toInt(), 0xFF3A3A3C.toInt()))
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Ui.RED, 0xFFE3E3E8.toInt()))
             setOnCheckedChangeListener { _, on -> if (!ignoreSwitch) load(if (on) "rec=1" else "rec=0") }
         }
         rr.addView(swRec)
@@ -153,7 +156,7 @@ class AssistActivity : Activity() {
         // ── 떠 있는 아래 탭: 실시간 · 녹화영상 · AI 비서 · 설정 (녹화영상 화면과 같은 모양)
         val nav = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = round(0xF21C1C1E.toInt(), 28, 0xFF38383A.toInt())
+            background = round(Ui.NAV_BG, 28, LINE)
             elevation = dp(10).toFloat()
         }
         fun navItem(res: Int, label: String, on: Boolean, onClick: () -> Unit) {
@@ -162,7 +165,7 @@ class AssistActivity : Activity() {
                 gravity = Gravity.CENTER
                 setOnClickListener { onClick() }
             }
-            val c = if (on) Color.WHITE else 0xFF8E8E93.toInt()
+            val c = Ui.navColor(on)
             col.addView(android.widget.ImageView(this).apply { setImageResource(res); imageTintList = ColorStateList.valueOf(c) }, LinearLayout.LayoutParams(dp(20), dp(20)))
             col.addView(text(label, 10f, c, on))
             nav.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
@@ -245,7 +248,7 @@ class AssistActivity : Activity() {
         val wake = j.optString("wake")
         status.text = (if (running) "● 켜짐" else "○ 꺼짐 (비서 프로그램이 안 돌아요)") +
             " · 호출어 " + when (wake) { "home_cam_ko" -> "홈캠 (한국어)"; "home_cam_kids" -> "홈캠 (아이 목소리 포함)"; "home_cam" -> "홈캠 (영어 발음)"; "hey_jarvis" -> "헤이 자비스"; else -> wake }
-        status.setTextColor(if (running) Color.WHITE else 0xFFFF9A8A.toInt())
+        status.setTextColor(if (running) Ui.LABEL else Ui.RED)
         val rec = j.optBoolean("rec")
         val recS = j.optInt("rec_s")
         ignoreSwitch = true; swTest.isChecked = test; swRec.isChecked = rec; ignoreSwitch = false
@@ -255,7 +258,7 @@ class AssistActivity : Activity() {
             recS > 0 -> "모아 둔 녹음 $saved · 켜면 이어서 녹음해요 (최대 10분씩)"
             else -> "켜면 홈캠 마이크로 녹음해요 (최대 10분). '홈캠'을 여러 번 말해 주세요"
         }
-        recInfo.setTextColor(if (rec) 0xFFFF8A8A.toInt() else SUB)
+        recInfo.setTextColor(if (rec) Ui.RED else SUB)
 
         // 테스트 띠링은 저장 기록에 없으니 카메라의 최근 기록에서만 셈
         val lines = j.optJSONArray("lines") ?: org.json.JSONArray()
@@ -333,10 +336,10 @@ class AssistActivity : Activity() {
         for (k in live) {
             val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(text("⏳ " + title(k), 16f, Color.WHITE, true))
+            col.addView(text("⏳ " + title(k), 16f, Ui.LABEL, true))
             col.addView(text("${hm.format(java.util.Date(k.endMs))}에 울려요", 12f, SUB).apply { setPadding(0, dp(2), 0, 0) })
             row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val cd = text(remainText(k.endMs - now), 26f, 0xFFFFB347.toInt(), true)
+            val cd = text(remainText(k.endMs - now), 26f, Ui.ORANGE, true)
             row.addView(cd)
             running += cd to k.endMs
             timers.addView(row)
@@ -354,7 +357,7 @@ class AssistActivity : Activity() {
                     k.state == "cancel" -> "✕ ${title(k)} 취소"
                     else -> "🔔 ${title(k)} 울림"
                 }
-                timers.addView(text("$at   $s", 13f, 0xFFD1D1D6.toInt()).apply { setPadding(0, dp(3), 0, dp(3)) })
+                timers.addView(text("$at   $s", 13f, Ui.LABEL2).apply { setPadding(0, dp(3), 0, dp(3)) })
             }
         }
 
@@ -364,7 +367,7 @@ class AssistActivity : Activity() {
         list.asReversed().take(showTalks).forEach { k ->
             if (k.day != lastDay) {
                 lastDay = k.day
-                talks.addView(text(dayText(k.day, true), 13f, 0xFFB8C8FF.toInt(), true).apply { setPadding(0, dp(12), 0, dp(4)) })
+                talks.addView(text(dayText(k.day, true), 13f, SUB, true).apply { setPadding(0, dp(12), 0, dp(4)) })
             } else talks.addView(View(this).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
             val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
             box.addView(text(k.time + when {
@@ -374,8 +377,8 @@ class AssistActivity : Activity() {
                 else -> ""
             }, 12f, SUB))
             if (k.heard.isNotEmpty()) box.addView(text("🗣 " + k.heard, 15f).apply { setPadding(0, dp(3), 0, 0) })
-            if (k.answer.isNotEmpty()) box.addView(text("🤖 " + k.answer, 14f, 0xFFB8C8FF.toInt()).apply { setPadding(0, dp(3), 0, 0) })
-            if (k.error.isNotEmpty()) box.addView(text("⚠ " + errText(k.error), 13f, 0xFFFFB38A.toInt()).apply { setPadding(0, dp(3), 0, 0) })
+            if (k.answer.isNotEmpty()) box.addView(text("🤖 " + k.answer, 14f, ACCENT).apply { setPadding(0, dp(3), 0, 0) })
+            if (k.error.isNotEmpty()) box.addView(text("⚠ " + errText(k.error), 13f, 0xFFC93400.toInt()).apply { setPadding(0, dp(3), 0, 0) })
             talks.addView(box)
         }
         if (list.size > showTalks) {
@@ -416,10 +419,10 @@ class AssistActivity : Activity() {
     }
 
     companion object {
-        private const val BG = 0xFF000000.toInt()
-        private const val PANEL = 0xFF1C1C1E.toInt()
-        private const val LINE = 0xFF38383A.toInt()
-        private const val ACCENT = 0xFF0A84FF.toInt()
-        private const val SUB = 0xFF8E8E93.toInt()
+        private const val BG = Ui.BG
+        private const val PANEL = Ui.PANEL
+        private const val LINE = Ui.LINE
+        private const val ACCENT = Ui.ACCENT
+        private const val SUB = Ui.SUB
     }
 }

@@ -48,20 +48,20 @@ class TimelineView(ctx: Context) : View(ctx) {
     private var flinging = false
     private var downTime = 0.0
 
-    private val pBand = Paint().apply { color = 0xFF141E2B.toInt() }
-    private val pBandLine = Paint().apply { color = 0xFF38383A.toInt(); strokeWidth = d }
-    private val pSdFill = Paint().apply { color = 0x330A84FF }
-    private val pHaFill = Paint().apply { color = 0x3830D158 }
-    private val pSdEdge = Paint().apply { color = 0xFF0A84FF.toInt() }
-    private val pHaEdge = Paint().apply { color = 0xFF30D158.toInt() }
-    private val pMotion = Paint().apply { color = 0xFFFF9F0A.toInt() }
-    private val pTick = Paint().apply { color = 0xFF2C3949.toInt(); strokeWidth = d }
-    private val pMajor = Paint().apply { color = 0xFF4A586B.toInt(); strokeWidth = d }
+    private val pBand = Paint().apply { color = 0xFFF2F2F7.toInt() }
+    private val pBandLine = Paint().apply { color = 0xFFE3E3E8.toInt(); strokeWidth = d }
+    private val pSdFill = Paint().apply { color = 0x2E007AFF }
+    private val pHaFill = Paint().apply { color = 0x3834C759 }
+    private val pSdEdge = Paint().apply { color = 0xFF007AFF.toInt() }
+    private val pHaEdge = Paint().apply { color = 0xFF34C759.toInt() }
+    private val pMotion = Paint().apply { color = 0xFFFF9500.toInt() }
+    private val pTick = Paint().apply { color = 0xFFD1D1D6.toInt(); strokeWidth = d }
+    private val pMajor = Paint().apply { color = 0xFFAEAEB2.toInt(); strokeWidth = d }
     private val pText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF8E8E93.toInt(); textSize = 11 * resources.displayMetrics.scaledDensity; textAlign = Paint.Align.CENTER
     }
-    private val pNow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF64D2FF.toInt(); strokeWidth = 2 * d }
-    private val pGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x5564D2FF; strokeWidth = 6 * d }
+    private val pNow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF007AFF.toInt(); strokeWidth = 2 * d }
+    private val pGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33007AFF; strokeWidth = 6 * d }
     private val rect = RectF()
     private val knob = Path()
 

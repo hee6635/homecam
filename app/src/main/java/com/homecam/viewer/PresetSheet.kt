@@ -61,13 +61,13 @@ class PresetSheet(
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(0xFF1C1C1E.toInt())
+                setColor(Ui.BG)
                 cornerRadii = floatArrayOf(22 * dp, 22 * dp, 22 * dp, 22 * dp, 0f, 0f, 0f, 0f)
             }
             setPadding(px(18), px(10), px(18), px(22))
         }
         root.addView(View(ctx).apply {
-            background = GradientDrawable().apply { setColor(0xFF4A5566.toInt()); cornerRadius = 3 * dp }
+            background = GradientDrawable().apply { setColor(0xFFC7C7CC.toInt()); cornerRadius = 3 * dp }
         }, LinearLayout.LayoutParams(px(40), px(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = px(10) })
         root.addView(ScrollView(ctx).apply { addView(body) })
         dlg.setContentView(root)
@@ -95,9 +95,9 @@ class PresetSheet(
     }
 
     private fun card(dashed: Boolean = false) = GradientDrawable().apply {
-        setColor(if (dashed) 0x140A84FF else 0xFF1C1C1E.toInt())
+        setColor(if (dashed) 0x14007AFF else Ui.PANEL)
         cornerRadius = 16 * dp
-        if (dashed) setStroke(px(1), 0x880A84FF.toInt(), 6 * dp, 4 * dp) else setStroke(px(1), 0xFF38383A.toInt())
+        if (dashed) setStroke(px(1), 0x88007AFF.toInt(), 6 * dp, 4 * dp) else setStroke(px(1), Ui.LINE)
     }
 
     private fun icon(res: Int, tint: Int, size: Int) = ImageView(ctx).apply {
@@ -110,17 +110,17 @@ class PresetSheet(
         // 위쪽 줄
         val head = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, px(14)) }
         if (editing) {
-            head.addView(icon(R.drawable.ic_back, 0xFFF2F2F7.toInt(), 26).apply {
+            head.addView(icon(R.drawable.ic_back, Ui.ACCENT, 26).apply {
                 setPadding(0, 0, px(4), 0); setOnClickListener { editing = false; render() }
             })
-            head.addView(text("위치 편집", 20f, 0xFFFFFFFF.toInt(), true), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = px(6) })
-            head.addView(text("완료", 17f, 0xFF0A84FF.toInt(), true).apply {
+            head.addView(text("위치 편집", 20f, Ui.LABEL, true), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = px(6) })
+            head.addView(text("완료", 17f, Ui.ACCENT, true).apply {
                 setPadding(px(10), px(6), px(4), px(6)); setOnClickListener { editing = false; render() }
             })
         } else {
-            head.addView(text("프리셋 위치", 20f, 0xFFFFFFFF.toInt(), true), LinearLayout.LayoutParams(0, -2, 1f))
-            head.addView(text("✎  위치 편집", 14f, 0xFFF2F2F7.toInt()).apply {
-                background = GradientDrawable().apply { setColor(0xFF2C2C2E.toInt()); cornerRadius = 20 * dp; setStroke(px(1), 0xFF3A3A3C.toInt()) }
+            head.addView(text("프리셋 위치", 20f, Ui.LABEL, true), LinearLayout.LayoutParams(0, -2, 1f))
+            head.addView(text("✎  위치 편집", 14f, Ui.ACCENT).apply {
+                background = GradientDrawable().apply { setColor(Ui.PANEL2); cornerRadius = 20 * dp }
                 setPadding(px(14), px(7), px(14), px(7))
                 setOnClickListener { editing = true; render() }
             })
@@ -146,8 +146,8 @@ class PresetSheet(
                     orientation = LinearLayout.VERTICAL
                     background = card()
                     setPadding(px(18), px(18), px(14), px(18))
-                    addView(icon(iconFor(p), 0xFFF2F2F7.toInt(), 26))
-                    addView(text(p.name, 17f, 0xFFFFFFFF.toInt(), true).apply {
+                    addView(icon(iconFor(p), Ui.ACCENT, 26))
+                    addView(text(p.name, 17f, Ui.LABEL, true).apply {
                         setPadding(0, px(14), 0, 0); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
                     })
                     isClickable = true
@@ -170,21 +170,21 @@ class PresetSheet(
                 background = card()
                 setPadding(px(16), px(10), px(8), px(10))
             }
-            r.addView(icon(iconFor(p), 0xFFF2F2F7.toInt(), 22))
-            r.addView(text(p.name, 16f, 0xFFFFFFFF.toInt()).apply {
+            r.addView(icon(iconFor(p), Ui.ACCENT, 22))
+            r.addView(text(p.name, 16f, Ui.LABEL).apply {
                 maxLines = 1; ellipsize = TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = px(14) })
             fun act(label: String, color: Int, f: () -> Unit) = text(label, 13f, color).apply {
-                background = GradientDrawable().apply { setColor(0xFF2C2C2E.toInt()); cornerRadius = 14 * dp }
+                background = GradientDrawable().apply { setColor(Ui.PANEL2); cornerRadius = 14 * dp }
                 setPadding(px(11), px(7), px(11), px(7))
                 setOnClickListener { f() }
                 r.addView(this, LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(6) })
             }
-            act("이름", 0xFFF2F2F7.toInt()) { askName("이름 바꾸기", p.name) { n -> send("pren=${p.id},${Presets.hex(n)}", "이름을 바꿨어요") } }
-            act("여기로 저장", 0xFFF2F2F7.toInt()) {
+            act("이름", Ui.ACCENT) { askName("이름 바꾸기", p.name) { n -> send("pren=${p.id},${Presets.hex(n)}", "이름을 바꿨어요") } }
+            act("여기로 저장", Ui.ACCENT) {
                 send("psave=${p.id}", "지금 카메라 방향을 '${p.name}'(으)로 저장했어요")
             }
-            if (p.id != "home") act("삭제", 0xFFFF7A7A.toInt()) {
+            if (p.id != "home") act("삭제", Ui.RED) {
                 AlertDialog.Builder(ctx).setMessage("'${p.name}' 위치를 지울까요?")
                     .setPositiveButton("삭제") { _, _ -> send("pdel=${p.id}", "지웠어요") }
                     .setNegativeButton("취소", null).show()
@@ -196,8 +196,8 @@ class PresetSheet(
                 gravity = Gravity.CENTER_VERTICAL
                 background = card(dashed = true)
                 setPadding(px(16), px(16), px(16), px(16))
-                addView(text("+", 22f, 0xFF409CFF.toInt()))
-                addView(text("새 위치 추가 (지금 카메라 방향)", 16f, 0xFF409CFF.toInt()).apply { setPadding(px(14), 0, 0, 0) })
+                addView(text("+", 22f, Ui.ACCENT))
+                addView(text("새 위치 추가 (지금 카메라 방향)", 16f, Ui.ACCENT).apply { setPadding(px(14), 0, 0, 0) })
                 setOnClickListener { askName("새 위치 이름", "") { n -> send("padd=${Presets.hex(n)}", "'$n' 위치를 추가했어요") } }
             }
             body.addView(add, LinearLayout.LayoutParams(-1, -2))

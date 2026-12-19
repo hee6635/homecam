@@ -68,13 +68,13 @@ class MotionActivity : Activity() {
     private fun round(c: Int, r: Int, stroke: Int = 0) = GradientDrawable().apply {
         setColor(c); cornerRadius = dp(r).toFloat(); if (stroke != 0) setStroke(dp(1), stroke)
     }
-    private fun text(s: String, size: Float, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
+    private fun text(s: String, size: Float, color: Int = Ui.LABEL, bold: Boolean = false) = TextView(this).apply {
         text = s; textSize = size; setTextColor(color); if (bold) typeface = Typeface.DEFAULT_BOLD
     }
 
     private fun group(parent: LinearLayout) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = round(PANEL, 14, LINE)
+        background = round(PANEL, 12)
         parent.addView(this, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(12)
         })
@@ -100,14 +100,14 @@ class MotionActivity : Activity() {
     private fun switch(on: Boolean) = Switch(this).apply {
         isChecked = on
         thumbTintList = ColorStateList.valueOf(Color.WHITE)
-        trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ACCENT, 0xFF3A3A3C.toInt()))
+        trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Ui.GREEN, 0xFFE3E3E8.toInt()))
     }
 
     /** 여러 개 중 하나 고르기 (값 목록) */
     private fun seg(key: String, options: List<Pair<String, Int>>, cur: Int, onPick: (Int) -> Unit): View {
-        val box = LinearLayout(this).apply { background = round(0xFF0F1722.toInt(), 10); setPadding(dp(3), dp(3), dp(3), dp(3)) }
+        val box = LinearLayout(this).apply { background = round(Ui.PANEL2, 9); setPadding(dp(3), dp(3), dp(3), dp(3)) }
         val views = options.map { (name, v) ->
-            text(name, 13f, 0xFFAEAEB2.toInt()).apply {
+            text(name, 13f, Ui.LABEL).apply {
                 gravity = Gravity.CENTER
                 setPadding(dp(10), dp(6), dp(10), dp(6))
                 setOnClickListener { segs[key]?.invoke(v); onPick(v) }
@@ -117,8 +117,8 @@ class MotionActivity : Activity() {
         val show = { v: Int ->
             views.forEachIndexed { i, tv ->
                 val sel = options[i].second == v
-                tv.background = if (sel) round(ACCENT, 8) else null
-                tv.setTextColor(if (sel) Color.WHITE else 0xFFAEAEB2.toInt())
+                tv.background = if (sel) round(Color.WHITE, 7).apply { setStroke(1, 0x14000000) } else null
+                tv.setTextColor(Ui.LABEL)
                 tv.typeface = if (sel) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             }
         }
@@ -132,12 +132,12 @@ class MotionActivity : Activity() {
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), dp(8), dp(12), dp(8)) }
         top.addView(ImageButton(this).apply {
             setImageResource(R.drawable.ic_back)
-            imageTintList = ColorStateList.valueOf(Color.WHITE)
+            imageTintList = ColorStateList.valueOf(ACCENT)
             background = null
             setOnClickListener { finish() }
         }, LinearLayout.LayoutParams(dp(44), dp(44)))
         val tc = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        tc.addView(text("움직임 녹화", 18f, bold = true))
+        tc.addView(text("움직임 녹화", 26f, bold = true))
         tc.addView(text("움직이면 홈어시스턴트에 자동으로 녹화", 12f, SUB))
         top.addView(tc)
         root.addView(top)
@@ -147,14 +147,14 @@ class MotionActivity : Activity() {
         // 잠자기 경고
         warn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = round(0xFF3A2A12.toInt(), 14, 0xFF7A5A20.toInt())
+            background = round(0xFFFFF4E0.toInt(), 12)
             setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = View.GONE
         }
-        warnText = text("", 13f, 0xFFFFD9A0.toInt())
+        warnText = text("", 13f, 0xFF8A5200.toInt())
         warn.addView(warnText)
         warn.addView(text("잠자기 끄기 (녹화는 계속, 위치 이동만)", 14f, Color.WHITE, true).apply {
-            background = round(0xFF7A5A20.toInt(), 16)
+            background = round(Ui.ORANGE, 16)
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnClickListener { turnOffIdleStop() }
@@ -336,10 +336,10 @@ class MotionActivity : Activity() {
         var thr = 100
             set(v) { field = v; invalidate() }
         private val d = ctx.resources.displayMetrics.density
-        private val pLow = Paint().apply { color = 0xFF2A3A50.toInt() }
+        private val pLow = Paint().apply { color = 0xFFD1D1D6.toInt() }
         private val pHi = Paint().apply { color = 0xFFFF9F0A.toInt() }
         private val pThr = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF64D2FF.toInt(); strokeWidth = d; style = Paint.Style.STROKE
+            color = 0xFF007AFF.toInt(); strokeWidth = d; style = Paint.Style.STROKE
             pathEffect = DashPathEffect(floatArrayOf(4 * d, 3 * d), 0f)
         }
         override fun onDraw(c: Canvas) {
@@ -360,10 +360,10 @@ class MotionActivity : Activity() {
     }
 
     companion object {
-        private const val BG = 0xFF000000.toInt()
-        private const val PANEL = 0xFF1C1C1E.toInt()
-        private const val LINE = 0xFF38383A.toInt()
-        private const val ACCENT = 0xFF0A84FF.toInt()
-        private const val SUB = 0xFF8E8E93.toInt()
+        private const val BG = Ui.BG
+        private const val PANEL = Ui.PANEL
+        private const val LINE = Ui.LINE
+        private const val ACCENT = Ui.ACCENT
+        private const val SUB = Ui.SUB
     }
 }

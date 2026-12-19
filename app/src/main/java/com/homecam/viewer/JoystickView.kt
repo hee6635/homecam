@@ -38,6 +38,18 @@ class JoystickView @JvmOverloads constructor(
         color = 0x66FFFFFF
     }
 
+    /** 밝은 바탕용 (영상 위 작은 조이스틱은 어두운 그대로) */
+    var light = false
+        set(v) { field = v; applyTheme(); invalidate() }
+
+    private fun applyTheme() {
+        rimPaint.color = if (light) 0x14000000 else 0x55FFFFFF
+        arrowPaint.color = if (light) 0xFFB0B0B6.toInt() else 0xDDFFFFFF.toInt()
+        arrowActive.color = 0xFF007AFF.toInt()
+        knobRim.color = if (light) 0x1A000000 else 0x66FFFFFF
+        if (radius > 0) onSizeChanged(width, height, width, height)
+    }
+
     private var cx = 0f
     private var cy = 0f
     private var radius = 0f
@@ -56,7 +68,7 @@ class JoystickView @JvmOverloads constructor(
         knobY = cy
         basePaint.shader = RadialGradient(
             cx, cy - radius * 0.3f, radius * 1.3f,
-            intArrayOf(0xFF3A4A5E.toInt(), 0xFF1B2532.toInt()), null, Shader.TileMode.CLAMP,
+            if (light) intArrayOf(0xFFFFFFFF.toInt(), 0xFFF0F0F4.toInt()) else intArrayOf(0xFF3A4A5E.toInt(), 0xFF1B2532.toInt()), null, Shader.TileMode.CLAMP,
         )
     }
 
@@ -72,7 +84,7 @@ class JoystickView @JvmOverloads constructor(
         drawArrow(canvas, cx + d, cy, 1f, 0f, a, dd.endsWith("right"))
         knobPaint.shader = RadialGradient(
             knobX - knobR * 0.3f, knobY - knobR * 0.4f, knobR * 1.4f,
-            intArrayOf(0xFF8E8E93.toInt(), 0xFF46546A.toInt()), null, Shader.TileMode.CLAMP,
+            if (light) intArrayOf(0xFF4DA3FF.toInt(), 0xFF007AFF.toInt()) else intArrayOf(0xFF8E8E93.toInt(), 0xFF46546A.toInt()), null, Shader.TileMode.CLAMP,
         )
         canvas.drawCircle(knobX, knobY, knobR, knobPaint)
         canvas.drawCircle(knobX, knobY, knobR, knobRim)

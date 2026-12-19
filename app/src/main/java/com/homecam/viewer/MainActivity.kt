@@ -121,6 +121,7 @@ class MainActivity : Activity() {
         Ui.install(this)
 
         // 방향 조종: 큰 조이스틱, 전체화면 작은 조이스틱, 영상 끌기
+        findViewById<JoystickView>(R.id.joystick).light = true
         findViewById<JoystickView>(R.id.joystick).onDirection = ::ptzHold
         findViewById<JoystickView>(R.id.miniJoystick).onDirection = ::ptzHold
         zoomFrame.onDragDir = ::ptzHold
@@ -198,9 +199,9 @@ class MainActivity : Activity() {
             ins
         }
         @Suppress("DEPRECATION")
-        window.statusBarColor = 0xFF000000.toInt()
+        window.statusBarColor = Ui.BG
         @Suppress("DEPRECATION")
-        window.navigationBarColor = 0xFF000000.toInt()
+        window.navigationBarColor = Ui.BG
 
         updateStreamLabel()
         updateRecLabel()
@@ -352,8 +353,12 @@ class MainActivity : Activity() {
     private fun showSystemBars() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.show(WindowInsets.Type.systemBars())
+            // 밝은 바탕: 위·아래 시스템 막대 글자를 어둡게
+            val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(light, light)
         } else {
-            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         }
     }
 
@@ -373,7 +378,7 @@ class MainActivity : Activity() {
         for (id in listOf(R.id.navLive, R.id.navPlayback, R.id.navAssist, R.id.navSettings)) {
             val tv = findViewById<TextView>(id)
             val on = id == R.id.navLive
-            val c = if (on) android.graphics.Color.WHITE else 0xFF8E8E93.toInt()
+            val c = Ui.navColor(on)
             tv.setTextColor(c)
             tv.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(c)
             tv.textSize = 10f
@@ -796,8 +801,8 @@ class MainActivity : Activity() {
         tv.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
             when {
                 speaking -> 0xFFFF453A.toInt()
-                on -> 0xFF30D158.toInt()
-                else -> 0xFF8E8E93.toInt()
+                on -> 0xFF34C759.toInt()
+                else -> Ui.ACCENT
             })
         tv.alpha = 1f
         findViewById<ImageButton>(R.id.landTalk).imageTintList = android.content.res.ColorStateList.valueOf(
@@ -828,8 +833,8 @@ class MainActivity : Activity() {
         }
         tv.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
             when {
-                led == "blue" -> 0xFF0A84FF.toInt()
-                on -> 0xFFFF9F2E.toInt()
+                led == "blue" -> Ui.ACCENT
+                on -> Ui.ORANGE
                 else -> 0xFF8E8E93.toInt()
             })
         tv.alpha = if (led == null) 0.6f else 1f
@@ -915,7 +920,7 @@ class MainActivity : Activity() {
             else -> "수동 녹화"
         }
         actRec.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
-            if (recording) 0xFFFF453A.toInt() else 0xFFF2F2F7.toInt())
+            if (recording) Ui.RED else Ui.ACCENT)
         updateStatusLine()
         if (recording && recBlink == null) {
             recBlink = android.animation.ObjectAnimator.ofFloat(actRec, "alpha", 1f, 0.45f).apply {
@@ -1295,46 +1300,33 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * 설정: 아이폰 설정 앱처럼 묶음으로 (카메라 · 영상 · 조종 · 밖에서 보기 · 녹화 · 홈어시스턴트 · 화면을 안 볼 때 · LED).
+     * 저장 방식은 예전 그대로: 오른쪽 위 '완료'를 누르면 한꺼번에 저장하고 카메라 쪽은 바뀐 것만 보냄.
+     */
     private fun showSettings() {
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, 0)
-        }
-        fun field(label: String, value: String, number: Boolean): EditText {
-            box.addView(TextView(this).apply { text = label })
-            return EditText(this).apply {
-                setText(value)
-                inputType = if (number) InputType.TYPE_CLASS_NUMBER
-                else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-                box.addView(this)
-            }
-        }
-        val name = field("카메라 이름 (맨 위 제목)", prefs.camName, false).apply {
-            inputType = InputType.TYPE_CLASS_TEXT
-        }
-        val host = field("카메라 IP", prefs.host, false)
-        val rtsp = field("RTSP 포트 (영상)", prefs.rtspPort.toString(), true)
-        val ptz = field("PTZ 포트 (조종)", prefs.ptzPort.toString(), true)
-        val steps = field("한 번에 움직일 양 (1~50)", prefs.steps.toString(), true)
-        val caching = field("영상 버퍼 ms (낮을수록 저지연, 끊기면 300~500)", prefs.cachingMs.toString(), true)
-        val invPan = CheckBox(this).apply { text = "좌우 반전"; isChecked = prefs.invertPan; box.addView(this) }
-        val invTilt = CheckBox(this).apply { text = "상하 반전"; isChecked = prefs.invertTilt; box.addView(this) }
-        val udp = CheckBox(this).apply {
-            text = "UDP로 받기 (지연↓, 와이파이 약하면 화면 깨짐)"
-            isChecked = prefs.useUdp
-            box.addView(this)
-        }
-        val powerSave = CheckBox(this).apply {
-            text = "절전 모드 (폰 설정 시간이 지나면 화면이 꺼지고 영상도 멈춤)"
-            isChecked = prefs.powerSave
-            box.addView(this)
-        }
+        val f = Form(this, "설정")
+
+        f.section("카메라")
+        val name = f.field("이름", prefs.camName).apply { inputType = InputType.TYPE_CLASS_TEXT }
+        val host = f.field("IP 주소", prefs.host)
+        val rtsp = f.field("영상 포트 (RTSP)", prefs.rtspPort.toString(), true)
+        val ptz = f.field("조종 포트 (PTZ)", prefs.ptzPort.toString(), true)
+
+        f.section("영상")
+        val caching = f.field("영상 버퍼 (ms)", prefs.cachingMs.toString(), true, "낮을수록 빠르고, 끊기면 300~500")
+        val udp = f.toggle("UDP로 받기", prefs.useUdp, "지연이 줄지만 와이파이가 약하면 화면이 깨져요")
+        val powerSave = f.toggle("절전 모드", prefs.powerSave, "폰 화면이 꺼지면 영상도 멈춰요")
+
+        f.section("조종")
+        val steps = f.field("한 번에 움직일 양", prefs.steps.toString(), true, "1~50")
+        val invPan = f.toggle("좌우 반전", prefs.invertPan)
+        val invTilt = f.toggle("상하 반전", prefs.invertTilt)
 
         // 밖에서 보기: 앱 안 Tailscale (폰마다 처음 한 번 로그인)
-        box.addView(TextView(this).apply { text = "밖에서 보기 (Tailscale)"; setPadding(0, pad, 0, 0) })
-        val tsInfo = TextView(this).apply { setTextColor(0xFF8E8E93.toInt()); box.addView(this) }
-        val tsButton = android.widget.Button(this).apply { box.addView(this) }
+        f.section("밖에서 보기")
+        val tsInfo = f.info("")
+        lateinit var tsButton: TextView
         fun showTs() {
             val st = Remote.state()
             tsInfo.text = when {
@@ -1347,84 +1339,63 @@ class MainActivity : Activity() {
                 else -> st
             }
             tsButton.isEnabled = Remote.available
-            tsButton.text = if (prefs.remoteOn && st != "NeedsLogin") "Tailscale 로그아웃" else "Tailscale 로그인"
+            val out = prefs.remoteOn && st != "NeedsLogin"
+            tsButton.text = if (out) "Tailscale 로그아웃" else "Tailscale 로그인"
+            tsButton.setTextColor(if (out) Ui.RED else Ui.ACCENT)
         }
-        showTs()
-        tsButton.setOnClickListener {
+        tsButton = f.button("Tailscale 로그인") {
             if (prefs.remoteOn && Remote.state() != "NeedsLogin") {
                 prefs.remoteOn = false
                 Thread { Remote.logout(); ui.post { showTs() } }.start()
-                return@setOnClickListener
+                return@button
             }
             showKeyLogin { showTs() }
         }
+        showTs()
+
         // 녹화 방식: 카메라 rec.cgi 에서 읽어오고, 저장할 때 바뀌었으면 보냄
-        box.addView(TextView(this).apply { text = "녹화"; setPadding(0, pad, 0, 0) })
+        f.section("녹화")
         val recModes = listOf("off" to "끔", "sd" to "SD카드 (카메라에 24시간 녹화)", "ha" to "홈어시스턴트")
-        val recGroup = RadioGroup(this)
-        val recButtons = recModes.map { (_, label) ->
-            RadioButton(this).apply { text = label; id = View.generateViewId(); isEnabled = false; recGroup.addView(this) }
+        val (_, recButtons) = f.choices(recModes.map { it.second }, enabled = false)
+        val recInfo = f.footer("카메라에서 불러오는 중…")
+
+        f.section("홈어시스턴트")
+        val haUrl = f.field("주소", prefs.haUrl, sub = "집 주소 (예: http://192.168.50.243) · 밖에서는 Tailscale로 자동", wide = true)
+        val haToken = f.field("장기 액세스 토큰", prefs.haToken, sub = "HA 프로필 → 보안 맨 아래에서 만들기", wide = true, password = true)
+        val haEntity = f.field("카메라 엔티티", prefs.haEntity, wide = true)
+        val haMinutes = f.field("한 번 녹화 최대 길이 (분)", prefs.haRecMinutes.toString(), true, "1~60")
+        f.link("움직임 녹화") {
+            // 토큰을 방금 넣었을 수 있으니 먼저 저장해 둠
+            prefs.haUrl = haUrl.text.toString()
+            prefs.haToken = haToken.text.toString()
+            startActivity(android.content.Intent(this@MainActivity, MotionActivity::class.java))
         }
-        box.addView(recGroup)
-        val recInfo = TextView(this).apply { text = "카메라에서 불러오는 중…"; box.addView(this) }
-        box.addView(TextView(this).apply {
-            text = "홈어시스턴트 녹화 (⏺ 누르면 시작, 다시 누르면 멈춤 · 파일은 HA 미디어 → homecam)"
-            setPadding(0, pad, 0, 0)
-        })
-        val haUrl = field("홈어시스턴트 주소 (집 주소, 예: http://192.168.50.243 · 밖에서는 Tailscale로 자동)", prefs.haUrl, false)
-        val haToken = field("장기 액세스 토큰 (HA 프로필 → 보안 맨 아래에서 만들기)", prefs.haToken, false).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        f.link("홈어시스턴트 기기 연결") {
+            prefs.haUrl = haUrl.text.toString()
+            showHaDevice()
         }
-        val haEntity = field("카메라 엔티티", prefs.haEntity, false)
-        val haMinutes = field("한 번 녹화 최대 길이 (분, 1~60)", prefs.haRecMinutes.toString(), true)
-        box.addView(android.widget.Button(this).apply {
-            text = "움직임 녹화 설정  ›"
-            isAllCaps = false
-            setOnClickListener {
-                // 토큰을 방금 넣었을 수 있으니 먼저 저장해 둠
-                prefs.haUrl = haUrl.text.toString()
-                prefs.haToken = haToken.text.toString()
-                startActivity(android.content.Intent(this@MainActivity, MotionActivity::class.java))
-            }
-        })
-        box.addView(android.widget.Button(this).apply {
-            text = "홈어시스턴트 기기 연결  ›"
-            isAllCaps = false
-            setOnClickListener {
-                prefs.haUrl = haUrl.text.toString()
-                showHaDevice()
-            }
-        })
-        // 화면을 안 볼 때 / LED: 카메라 cam.cgi 에서 읽어오고, 저장할 때 바뀌었으면 보냄
-        fun radios(title: String, options: List<Pair<String, String>>): List<RadioButton> {
-            box.addView(TextView(this).apply { text = title; setPadding(0, pad, 0, 0) })
-            val g = RadioGroup(this)
-            val bs = options.map { (_, label) ->
-                RadioButton(this).apply { text = label; id = View.generateViewId(); isEnabled = false; g.addView(this) }
-            }
-            box.addView(g)
-            return bs
-        }
+        f.footer("수동 녹화(⏺)는 누르면 시작, 다시 누르면 멈춰요. 파일은 HA 미디어 → homecam에 저장돼요.")
+
         // 화면을 안 볼 때: 몇 분 뒤 · 어느 프리셋으로 · 녹화 멈출지 (목록은 카메라에서 불러와 채움)
-        box.addView(TextView(this).apply { text = "화면을 안 볼 때 (홈어시스턴트는 '보는 중'으로 안 침)"; setPadding(0, pad, 0, 0) })
-        val idleDelay = field("몇 분 동안 아무도 안 보면 (분)", "3", true)
-        box.addView(TextView(this).apply { text = "이동할 위치"; setTextColor(0xFF8E8E93.toInt()) })
-        val idleGroup = RadioGroup(this)
-        box.addView(idleGroup)
+        f.section("화면을 안 볼 때")
+        val idleDelay = f.field("아무도 안 보면 (분 뒤)", "3", true)
+        val idleStop = f.toggle("녹화도 멈추기", false, "앱을 열면 다시 시작해요").apply { isEnabled = false }
+        f.section("이동할 위치")
+        val (idleGroup, _) = f.choices(emptyList())
         var idleIds = listOf<String>()
         var idleButtons = listOf<RadioButton>()
-        val idleStop = CheckBox(this).apply { text = "녹화도 멈추기 (앱을 열면 다시 시작)"; isEnabled = false; box.addView(this) }
-        box.addView(TextView(this).apply {
-            text = "기본 위치가 아닌 곳에 있을 때 앱을 열면 영상 아래에 '기본 위치로 이동' 버튼이 떠요. 위치는 '프리셋 위치' 버튼에서 만들고 이름을 바꿔요"
-            setTextColor(0xFF8E8E93.toInt())
-        })
+        f.footer("홈어시스턴트가 보는 건 '보는 중'으로 치지 않아요. 기본 위치가 아닌 곳에 있을 때 앱을 열면 영상 아래에 '기본 위치로 이동' 버튼이 떠요. 위치는 '프리셋 위치'에서 만들고 이름을 바꿔요.")
+
+        f.section("카메라 LED")
         val ledModes = listOf("off" to "끔", "orange" to "주황", "blue" to "파랑")
-        val ledButtons = radios("카메라 LED", ledModes)
-        box.addView(android.widget.Button(this).apply {
-            text = "카메라 밝기 · 마이크 · 순찰  ›"
-            isAllCaps = false
-            setOnClickListener { showCamExtras() }
-        })
+        val (_, ledButtons) = f.choices(ledModes.map { it.second }, enabled = false)
+
+        f.section()
+        f.link("카메라 밝기 · 마이크 · 순찰") { showCamExtras() }
+
+        f.section("정보")
+        f.info("홈캠 ${BuildConfig.VERSION_NAME}")
+
         var camLoaded: JSONObject? = null
         camCall("") { st ->
             if (st == null) return@camCall
@@ -1432,9 +1403,7 @@ class MainActivity : Activity() {
             ledButtons.forEach { it.isEnabled = true }
             val ps = Presets.list(st)
             idleIds = listOf("none") + ps.map { it.id }
-            idleButtons = (listOf("그대로 두기") + ps.map { it.name }).map { label ->
-                RadioButton(this).apply { text = label; id = View.generateViewId(); idleGroup.addView(this) }
-            }
+            idleButtons = (listOf("그대로 두기") + ps.map { it.name }).map { label -> f.choiceButton(idleGroup, label) }
             // 예전 카메라 스크립트(idle_pos 없음)는 idle 모드에서 짐작
             val pos = st.optString("idle_pos").ifBlank {
                 when (st.optString("idle")) { "home" -> "home"; "park", "sleep" -> "sleep"; else -> "none" }
@@ -1464,50 +1433,45 @@ class MainActivity : Activity() {
             }
         })
 
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("설정  (${BuildConfig.VERSION_NAME})")
-            .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("저장") { _, _ ->
-                prefs.camName = name.text.toString().ifBlank { prefs.camName }
-                setTitles()
-                prefs.host = host.text.toString().ifBlank { prefs.host }
-                rtsp.text.toString().toIntOrNull()?.let { prefs.rtspPort = it }
-                ptz.text.toString().toIntOrNull()?.let { prefs.ptzPort = it }
-                steps.text.toString().toIntOrNull()?.let { prefs.steps = it }
-                caching.text.toString().toIntOrNull()?.let { prefs.cachingMs = it }
-                prefs.invertPan = invPan.isChecked
-                prefs.invertTilt = invTilt.isChecked
-                prefs.useUdp = udp.isChecked
-                prefs.powerSave = powerSave.isChecked
-                applyScreenKeep()
-                prefs.haUrl = haUrl.text.toString()
-                prefs.haToken = haToken.text.toString()
-                prefs.haEntity = haEntity.text.toString().ifBlank { "camera.360_kamera" }
-                haMinutes.text.toString().toIntOrNull()?.let { prefs.haRecMinutes = it }
-                camLoaded?.let { st ->
-                    val q = mutableListOf<String>()
-                    val idle = idleButtons.indexOfFirst { it.isChecked }
-                    val delay = idleDelay.text.toString().toIntOrNull()?.coerceIn(1, 1440)?.times(60) ?: st.optInt("delay", 180)
-                    val stop = if (idleStop.isChecked) 1 else 0
-                    if (idle >= 0 && (idleIds[idle] != st.optString("idle_pos") || stop != st.optInt("idle_stop") || delay != st.optInt("delay"))) {
-                        q += if (st.has("idle_pos")) "ipos=${idleIds[idle]}&istop=$stop&delay=$delay"
-                        else "idle=${when { idleIds[idle] == "none" -> "none"; stop == 1 -> "sleep"; idleIds[idle] == "home" -> "home"; else -> "park" }}&delay=$delay"
-                    }
-                    val led = ledButtons.indexOfFirst { it.isChecked }
-                    if (led >= 0 && ledModes[led].first != st.optString("led")) q += "led=${ledModes[led].first}"
-                    if (q.isNotEmpty()) camCall(q.joinToString("&")) {
-                        toast(if (it != null) "카메라 설정을 바꿨어요" else "카메라 설정을 못 보냈어요")
-                        if (it != null) updateLedButton(it.optString("led"))
-                    }
+        val dlg = f.show("완료", "취소") {
+            prefs.camName = name.text.toString().ifBlank { prefs.camName }
+            setTitles()
+            prefs.host = host.text.toString().ifBlank { prefs.host }
+            rtsp.text.toString().toIntOrNull()?.let { prefs.rtspPort = it }
+            ptz.text.toString().toIntOrNull()?.let { prefs.ptzPort = it }
+            steps.text.toString().toIntOrNull()?.let { prefs.steps = it }
+            caching.text.toString().toIntOrNull()?.let { prefs.cachingMs = it }
+            prefs.invertPan = invPan.isChecked
+            prefs.invertTilt = invTilt.isChecked
+            prefs.useUdp = udp.isChecked
+            prefs.powerSave = powerSave.isChecked
+            applyScreenKeep()
+            prefs.haUrl = haUrl.text.toString()
+            prefs.haToken = haToken.text.toString()
+            prefs.haEntity = haEntity.text.toString().ifBlank { "camera.360_kamera" }
+            haMinutes.text.toString().toIntOrNull()?.let { prefs.haRecMinutes = it }
+            camLoaded?.let { st ->
+                val q = mutableListOf<String>()
+                val idle = idleButtons.indexOfFirst { it.isChecked }
+                val delay = idleDelay.text.toString().toIntOrNull()?.coerceIn(1, 1440)?.times(60) ?: st.optInt("delay", 180)
+                val stop = if (idleStop.isChecked) 1 else 0
+                if (idle >= 0 && (idleIds[idle] != st.optString("idle_pos") || stop != st.optInt("idle_stop") || delay != st.optInt("delay"))) {
+                    q += if (st.has("idle_pos")) "ipos=${idleIds[idle]}&istop=$stop&delay=$delay"
+                    else "idle=${when { idleIds[idle] == "none" -> "none"; stop == 1 -> "sleep"; idleIds[idle] == "home" -> "home"; else -> "park" }}&delay=$delay"
                 }
-                val picked = recButtons.indexOfFirst { it.isChecked }
-                if (recLoaded != null && picked >= 0 && recModes[picked].first != recLoaded) {
-                    setRecMode(recModes[picked].first, recModes[picked].second)
+                val led = ledButtons.indexOfFirst { it.isChecked }
+                if (led >= 0 && ledModes[led].first != st.optString("led")) q += "led=${ledModes[led].first}"
+                if (q.isNotEmpty()) camCall(q.joinToString("&")) {
+                    toast(if (it != null) "카메라 설정을 바꿨어요" else "카메라 설정을 못 보냈어요")
+                    if (it != null) updateLedButton(it.optString("led"))
                 }
-                restartPlayback()
             }
-            .setNegativeButton("취소", null)
-            .show()
+            val picked = recButtons.indexOfFirst { it.isChecked }
+            if (recLoaded != null && picked >= 0 && recModes[picked].first != recLoaded) {
+                setRecMode(recModes[picked].first, recModes[picked].second)
+            }
+            restartPlayback()
+        }
         // 로그인하고 돌아오면 상태가 바로 바뀌어 보이게
         val tsTick = object : Runnable {
             override fun run() {
@@ -1520,42 +1484,42 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 카메라 쪽 추가 설정: 화질(인코더), 밝기·명암(영상 처리), 마이크 감도, 순찰.
-     * 바꾸는 즉시 카메라로 보냄 (cam.cgi ?vq ?img ?mic ?patrol). 화질은 영상 프로그램을 다시 켜서 25초쯤 끊김.
+     * 카메라 쪽 추가 설정: 밝기·명암(영상 처리), 마이크 감도, 순찰.
+     * 바꾸는 즉시 카메라로 보냄 (cam.cgi ?img ?mic ?patrol).
      */
     private fun showCamExtras() {
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, 0)
+        val f = Form(this, "밝기 · 마이크 · 순찰")
+        fun slider(max: Int, start: Int) = android.widget.SeekBar(this).apply {
+            this.max = max; progress = start; isEnabled = false
+            progressTintList = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
+            thumbTintList = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
+            setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 14))
         }
-        fun note(t: String) = TextView(this).apply { text = t; setTextColor(0xFF8E8E93.toInt()); box.addView(this) }
-        fun title(t: String) = TextView(this).apply { text = t; setPadding(0, pad, 0, 0); box.addView(this) }
-        val status = note("카메라에서 불러오는 중…")
 
-        note("화질은 영상 위 화질 버튼(빠름·보통·선명…)에서 골라요")
+        f.section()
+        val status = f.info("카메라에서 불러오는 중…")
+        f.footer("화질은 영상 위 화질 버튼(빠름·보통·선명…)에서 골라요")
 
         // 밝기·명암: -1 = 카메라 기본, 그 외 0~100 (50 = 보통)
-        fun levelBar(name: String): Pair<CheckBox, android.widget.SeekBar> {
-            val on = CheckBox(this).apply { text = "$name 직접 조절"; isEnabled = false; box.addView(this) }
-            val bar = android.widget.SeekBar(this).apply { max = 100; progress = 50; isEnabled = false; box.addView(this) }
-            return on to bar
-        }
-        title("밝기 · 명암 (끄면 카메라가 알아서)")
-        val (brOn, brBar) = levelBar("밝기")
-        val (ctOn, ctBar) = levelBar("명암")
+        f.section("밝기 · 명암")
+        val brOn = f.toggle("밝기 직접 조절", false).apply { isEnabled = false }
+        val brBar = slider(100, 50).also { f.custom(it) }
+        val ctOn = f.toggle("명암 직접 조절", false).apply { isEnabled = false }
+        val ctBar = slider(100, 50).also { f.custom(it) }
+        f.footer("끄면 카메라가 알아서 맞춰요")
 
         // 마이크
-        val micLabel = TextView(this).apply { setPadding(0, pad, 0, 0); box.addView(this) }
-        fun showMic(v: Int) { micLabel.text = "마이크 감도  $v / 10" + when { v == 5 -> " (원래)"; v >= 9 -> " (잡음도 커져요)"; else -> "" } }
-        val micBar = android.widget.SeekBar(this).apply { max = 10; progress = 5; isEnabled = false; box.addView(this) }
+        f.section("마이크")
+        val micLabel = f.info("")
+        fun showMic(v: Int) { micLabel.text = "감도  $v / 10" + when { v == 5 -> " (원래)"; v >= 9 -> " (잡음도 커져요)"; else -> "" } }
+        val micBar = slider(10, 5).also { f.custom(it) }
         showMic(5)
 
         // 순찰
-        title("순찰 (잠자기 위치를 뺀 프리셋을 차례로 돌기)")
-        val patrolSec = EditText(this).apply { setText("30"); inputType = InputType.TYPE_CLASS_NUMBER; hint = "한 곳에 머무는 초"; box.addView(this) }
-        note("한 곳에 머무는 시간(초, 5 이상). 조이스틱·프리셋·잠자기를 쓰면 순찰이 멈춰요")
-        val patrolBtn = android.widget.Button(this).apply { isAllCaps = false; isEnabled = false; box.addView(this) }
+        f.section("순찰")
+        val patrolSec = f.field("한 곳에 머무는 시간 (초)", "30", true, "5 이상")
+        val patrolBtn = f.button("순찰 시작") {}.apply { isEnabled = false }
+        f.footer("잠자기 위치를 뺀 프리셋을 차례로 돌아요. 조이스틱·프리셋·잠자기를 쓰면 순찰이 멈춰요.")
 
         var loading = true
         fun send(q: String, ok: String? = null, then: ((JSONObject) -> Unit)? = null) {
@@ -1574,6 +1538,7 @@ class MainActivity : Activity() {
         }
         fun showPatrol(on: Boolean) {
             patrolBtn.text = if (on) "순찰 멈추기" else "순찰 시작"
+            patrolBtn.setTextColor(if (on) Ui.RED else Ui.ACCENT)
             patrolBtn.tag = on
         }
         val seekDone = object : android.widget.SeekBar.OnSeekBarChangeListener {
@@ -1587,6 +1552,7 @@ class MainActivity : Activity() {
         brOn.setOnCheckedChangeListener { _, _ -> sendImg() }
         ctOn.setOnCheckedChangeListener { _, _ -> sendImg() }
         patrolBtn.setOnClickListener {
+            if (!patrolBtn.isEnabled) return@setOnClickListener
             if (patrolBtn.tag == true) { send("patrol=stop", "순찰을 멈췄어요") { showPatrol(false) }; return@setOnClickListener }
             val sec = patrolSec.text.toString().toIntOrNull()?.coerceIn(5, 3600) ?: 30
             send("patrol=$sec") { st ->
@@ -1614,11 +1580,7 @@ class MainActivity : Activity() {
             loading = false
         }
 
-        AlertDialog.Builder(this)
-            .setTitle("카메라 밝기 · 마이크 · 순찰")
-            .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("닫기", null)
-            .show()
+        f.show("완료", null, null)
     }
 
     /**
