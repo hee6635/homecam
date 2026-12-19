@@ -60,6 +60,11 @@ jobs:
           gomobile bind -target=android/arm64 -androidapi 29 -ldflags="-s -w" -o ../app/libs/tsbridge.aar .
           ls -la ../app/libs
 
+      - name: Build AEC3 (WebRTC echo canceller, libhcaec.so)
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          bash aec3/build.sh
+
       - name: Build APK
         run: gradle assembleRelease --no-daemon --stacktrace
 

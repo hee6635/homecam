@@ -550,7 +550,7 @@ class MainActivity : Activity() {
             v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
             showTalk(true)
             player?.volume = 0                      // 영상 소리는 늦으니, 대화 중엔 바로 오는 소리만
-            Talk.start(applicationContext, prefs.linkHost, prefs.linkTalkPort) { err ->
+            Talk.start(applicationContext, prefs.linkHost, prefs.linkTalkPort, prefs.aec3) { err ->
                 ui.post {
                     showTalk(false)
                     player?.volume = 100
@@ -560,6 +560,15 @@ class MainActivity : Activity() {
                 }
             }
             ui.post(talkTick)
+        }
+        // 길게 누르면 메아리 제거 방식 바꾸기 (시험용: 새 방식 AEC3 ↔ 기존 방식)
+        tv.setOnLongClickListener {
+            if (Talk.active) { toast("대화를 끝내고 바꿔 주세요"); return@setOnLongClickListener true }
+            prefs.aec3 = !prefs.aec3
+            toast(if (!prefs.aec3) "메아리 제거: 기존 방식"
+                  else if (Aec3.ok) "메아리 제거: 새 방식 (AEC3)"
+                  else "메아리 제거: 새 방식을 이 폰에서 못 불러와 기존 방식으로 해요")
+            true
         }
     }
 

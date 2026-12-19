@@ -53,6 +53,15 @@ class EchoCanceller(rate: Int = 8000) {
         refEnd = e + n
     }
 
+    /** true: 빼지는 않고 delay 만 찾음 (AEC3 가 대신 뺄 때) */
+    @Volatile var bypass = false
+
+    /** 보낸 내 목소리의 pos 번째 샘플 (없으면 0) */
+    fun refAt(pos: Long): Short {
+        val end = refEnd
+        return if (pos < 0 || pos >= end || end - pos >= rb) 0 else refBuf[(pos and (rb - 1).toLong()).toInt()]
+    }
+
     private fun ref(i: Long, end: Long): Float =
         if (i < 0 || i >= end || end - i >= rb) 0f else refBuf[(i and (rb - 1).toLong()).toInt()].toFloat()
 
@@ -82,9 +91,17 @@ class EchoCanceller(rate: Int = 8000) {
     /** idx: 이 덩어리 첫 샘플 때 스피커가 틀던 내 목소리 위치 (-1: 없음). m 을 그 자리에서 고침 */
     fun process(idx: Long, m: ShortArray, n: Int) {
         val end = refEnd
+        if (bypass) {
+            for (j in 0 until n) if (idx >= 0) {
+                val h = (hN % hist).toInt()
+                hMic[h] = m[j].toFloat(); hPos[h] = idx + j; hN++
+            }
+            if (hN >= nextSearch) { nextSearch = hN + 16000L * sc; search(end) }
+            return
+        }
         for (j in 0 until n) {
             val pos = if (idx >= 0) idx + j else -1L
-            val r = if (pos >= 0) pos - delay + pre else -1L       // 가장 최근 탭
+            val r =if (pos >= 0) pos - delay + pre else -1L       // 가장 최근 탭
             var y = 0f
             var xx = 1e3f
             if (r >= 0) for (k in 0 until taps) { val x = ref(r - k, end); y += w[k] * x; xx += x * x }

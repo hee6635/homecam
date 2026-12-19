@@ -51,6 +51,10 @@ object Talk {
     /** 튀는 소리 상한: 평소엔 아주 큰 것만, 내가 말하는 동안엔 낮게 */
     private const val LIMIT_HI = 16000f
     private const val LIMIT_LO = 3000f
+    /** AEC3 한 번에 다루는 길이 (10 ms) */
+    private const val F10 = RATE / 100
+    /** AEC3 에 내 목소리를 메아리보다 이만큼 먼저 넣어 줌 (30 ms; delay 찾기가 조금 틀려도 AEC3 가 맞춤) */
+    private const val AEC3_LEAD = RATE * 30 / 1000
 
     val active get() = running
 
@@ -63,7 +67,7 @@ object Talk {
 
     /** onEnd(null) = 끝남, onEnd("…") = 문제 (UI 스레드 아님) */
     @SuppressLint("MissingPermission")
-    fun start(ctx: Context, host: String, port: Int, onEnd: (String?) -> Unit) {
+    fun start(ctx: Context, host: String, port: Int, useAec3: Boolean, onEnd: (String?) -> Unit) {
         if (running) return
         running = true
         sentDropped = 0
@@ -132,7 +136,16 @@ object Talk {
                     val din = java.io.DataInputStream(java.io.BufferedInputStream(input, 4096))
                     val hdr = ByteArray(8)
                     val a = ByteArray(8192)
-                    val pcm = ShortArray(8192)
+                    val pcm = ShortArray(8192 + F10)
+                    val ah = if (useAec3 && Aec3.ok) runCatching { Aec3.create(RATE) }.getOrDefault(0L) else 0L
+                    ec.bypass = ah != 0L
+                    val capQ = ShortArray(8192 + F10)
+                    val capP = LongArray(8192 + F10)
+                    var capN = 0
+                    val rf = ShortArray(F10)
+                    val cf = ShortArray(F10)
+                    var aIn = 0.0
+                    var aOut = 0.0
                     var written = 0L
                     var dropped = 0L
                     var maxBacklog = 0L
@@ -158,17 +171,46 @@ object Talk {
                             bytesIn += n
                             for (i in 0 until n) pcm[i] = ALAW[a[i].toInt() and 0xff]
                             ec.process(if (idx >= 0) idx else -1L, pcm, n)     // 버리는 것도 거쳐야 배움이 이어짐
+                            var m = n
+                            if (ah != 0L) {
+                                // AEC3: 10 ms 씩. 스피커가 실제로 낸 내 목소리(찾은 delay 로 맞춤)를 조금 앞서 넣어 줌
+                                for (i in 0 until n) { capQ[capN] = pcm[i]; capP[capN] = if (idx >= 0) idx + i else -1L; capN++ }
+                                m = 0
+                                var off = 0
+                                while (capN - off >= F10) {
+                                    var re = 0.0
+                                    var before = 0.0
+                                    for (k in 0 until F10) {
+                                        val p = capP[off + k]
+                                        val r = if (p >= 0) ec.refAt(p - ec.delay + AEC3_LEAD) else 0.toShort()
+                                        rf[k] = r; re += r * r.toDouble()
+                                        cf[k] = capQ[off + k]; before += cf[k] * cf[k].toDouble()
+                                    }
+                                    Aec3.render(ah, rf)
+                                    Aec3.capture(ah, cf)
+                                    if (re / F10 > 1e6) {
+                                        var after = 0.0
+                                        for (k in 0 until F10) after += cf[k] * cf[k].toDouble()
+                                        aIn += before; aOut += after
+                                    }
+                                    System.arraycopy(cf, 0, pcm, m, F10)
+                                    m += F10; off += F10
+                                }
+                                System.arraycopy(capQ, off, capQ, 0, capN - off)
+                                System.arraycopy(capP, off, capP, 0, capN - off)
+                                capN -= off
+                            }
                             val backlog = written - (t.playbackHeadPosition.toLong() and 0xffffffffL)
                             if (backlog > maxBacklog) maxBacklog = backlog
                             // 밀렸으면 (폰이 잠깐 멈췄다든지) 버려서 따라잡음
-                            if (backlog > RATE * MAX_BACKLOG_MS / 1000 || din.available() > RATE * MAX_BACKLOG_MS / 1000) { dropped += n; continue }
+                            if (backlog > RATE * MAX_BACKLOG_MS / 1000 || din.available() > RATE * MAX_BACKLOG_MS / 1000) { dropped += m; continue }
                             // 울림 제거가 덜 맞을 때 (TV 소리, 방이 바뀜) 남는 내 목소리를 마저 줄임: 내가 말하는 동안과
                             // 끝나고 잠깐은 카메라 소리를 작게, 그 뒤엔 천천히 원래대로 (뚝 끊기지 않게)
                             // 카메라의 작은 스피커로 나온 내 목소리는 찢어져서(고음 쪽이 날카로움) 돌아옴:
                             // 줄이는 동안엔 고음도 깎고, 그래도 크게 튀는 소리는 위를 눌러 둠
                             val target = if (System.currentTimeMillis() - lastSpoke < DUCK_TAIL_MS) DUCK_GAIN else 1f
-                            for (i in 0 until n) {
-                                duck += (target - duck) * (if (target < duck) 0.01f else 0.0015f)
+                            for (i in 0 until m) {
+                                duck +=(target - duck) * (if (target < duck) 0.01f else 0.0015f)
                                 val x = pcm[i].toFloat()
                                 lp1 += (x - lp1) * LP_A
                                 lp2 += (lp1 - lp2) * LP_A
@@ -180,17 +222,24 @@ object Talk {
                                 if (env > lim) { y *= lim / env; limited++ }
                                 pcm[i] = y.coerceIn(-32768f, 32767f).toInt().toShort()
                             }
-                            if (duck < 0.5f) duckedSamples += n
-                            t.write(pcm, 0, n)
-                            written += n
+                            if (duck < 0.5f) duckedSamples += m
+                            if (m > 0) t.write(pcm, 0, m)
+                            written += m
                         }
                     } catch (_: Throwable) { }
                     ec.remember()
+                    val echoInfo = if (ah != 0L) {
+                        val db = if (aOut > 0) 10 * kotlin.math.log10((aIn + 1) / (aOut + 1)) else 0.0
+                        val st = String.format(java.util.Locale.US, "AEC3 echo cut %.1f dB (erle %.1f, aec3 delay %d ms); search %s",
+                            db, Aec3.erle(ah), Aec3.delayMs(ah), ec.stats())
+                        Aec3.destroy(ah)
+                        st
+                    } else (if (useAec3) "old canceller (AEC3 not loaded); " else "old canceller; ") + ec.stats()
                     val secs = (System.currentTimeMillis() - t0) / 1000.0
                     lastStats = String.format(java.util.Locale.US,
                         "talk %.1f s via %s: camera audio in %.1f s, played %.1f s, dropped %.1f s, max phone backlog %d ms; my voice frames dropped %d; ducked %.1f s, limited %.1f s; %s",
                         secs, if (Remote.via) "tailscale" else "home", bytesIn / RATE.toDouble(), written / RATE.toDouble(), dropped / RATE.toDouble(),
-                        maxBacklog * 1000 / RATE, sentDropped, duckedSamples / RATE.toDouble(), limited / RATE.toDouble(), ec.stats())
+                        maxBacklog * 1000 / RATE, sentDropped, duckedSamples / RATE.toDouble(), limited / RATE.toDouble(), echoInfo)
                     running = false
                 }.apply { start() }
                 // 내 목소리 보내기 (말할 때만; 조용할 땐 0 을 보내 카메라 스피커 잡음을 막음)

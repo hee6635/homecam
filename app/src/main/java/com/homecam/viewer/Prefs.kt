@@ -78,6 +78,11 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putInt("sayPitch", v).apply()
 
     /** 노래 잠깐 틀기: 몇 초까지 (15 / 30 / 60) */
+    /** 양방향 대화 메아리 제거: true = WebRTC AEC3 (시험), false = 기존 방식. 대화 버튼을 길게 눌러 바꿈 */
+    var aec3: Boolean
+        get() = sp.getBoolean("aec3", true)
+        set(v) = sp.edit().putBoolean("aec3", v).apply()
+
     var sayClipSec: Int
         get() = sp.getInt("sayClipSec", 30)
         set(v) = sp.edit().putInt("sayClipSec", v).apply()
