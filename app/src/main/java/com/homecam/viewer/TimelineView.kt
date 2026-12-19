@@ -49,10 +49,10 @@ class TimelineView(ctx: Context) : View(ctx) {
     private var downTime = 0.0
 
     private val pBand = Paint().apply { color = 0xFFF2F2F7.toInt() }
-    private val pBandLine = Paint().apply { color = 0xFFE3E3E8.toInt(); strokeWidth = d }
-    private val pSdFill = Paint().apply { color = 0x2E007AFF }
+    private val pBandLine = Paint().apply { color = 0xFFE5E5EA.toInt(); strokeWidth = d }
+    private val pSdFill = Paint().apply { color = 0x2E3D5AFE }
     private val pHaFill = Paint().apply { color = 0x3834C759 }
-    private val pSdEdge = Paint().apply { color = 0xFF007AFF.toInt() }
+    private val pSdEdge = Paint().apply { color = 0xFF3D5AFE.toInt() }
     private val pHaEdge = Paint().apply { color = 0xFF34C759.toInt() }
     private val pMotion = Paint().apply { color = 0xFFFF9500.toInt() }
     private val pTick = Paint().apply { color = 0xFFD1D1D6.toInt(); strokeWidth = d }
@@ -60,8 +60,8 @@ class TimelineView(ctx: Context) : View(ctx) {
     private val pText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF8E8E93.toInt(); textSize = 11 * resources.displayMetrics.scaledDensity; textAlign = Paint.Align.CENTER
     }
-    private val pNow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF007AFF.toInt(); strokeWidth = 2 * d }
-    private val pGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33007AFF; strokeWidth = 6 * d }
+    private val pNow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF3D5AFE.toInt(); strokeWidth = 2 * d }
+    private val pGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x333D5AFE; strokeWidth = 6 * d }
     private val rect = RectF()
     private val knob = Path()
 

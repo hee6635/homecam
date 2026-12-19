@@ -45,7 +45,7 @@ class JoystickView @JvmOverloads constructor(
     private fun applyTheme() {
         rimPaint.color = if (light) 0x14000000 else 0x55FFFFFF
         arrowPaint.color = if (light) 0xFFB0B0B6.toInt() else 0xDDFFFFFF.toInt()
-        arrowActive.color = 0xFF007AFF.toInt()
+        arrowActive.color = 0xFF3D5AFE.toInt()
         knobRim.color = if (light) 0x1A000000 else 0x66FFFFFF
         if (radius > 0) onSizeChanged(width, height, width, height)
     }
@@ -84,7 +84,7 @@ class JoystickView @JvmOverloads constructor(
         drawArrow(canvas, cx + d, cy, 1f, 0f, a, dd.endsWith("right"))
         knobPaint.shader = RadialGradient(
             knobX - knobR * 0.3f, knobY - knobR * 0.4f, knobR * 1.4f,
-            if (light) intArrayOf(0xFF4DA3FF.toInt(), 0xFF007AFF.toInt()) else intArrayOf(0xFF8E8E93.toInt(), 0xFF46546A.toInt()), null, Shader.TileMode.CLAMP,
+            if (light) intArrayOf(0xFF6F86FF.toInt(), 0xFF3D5AFE.toInt()) else intArrayOf(0xFF8E8E93.toInt(), 0xFF46546A.toInt()), null, Shader.TileMode.CLAMP,
         )
         canvas.drawCircle(knobX, knobY, knobR, knobPaint)
         canvas.drawCircle(knobX, knobY, knobR, knobRim)

@@ -4,7 +4,7 @@
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#F2F2F7"
+    android:background="#FFFFFF"
     android:orientation="vertical">
 
     <!-- 제목 줄 -->
@@ -21,10 +21,10 @@
             android:layout_marginStart="18dp"
             android:drawableStart="@drawable/ic_home"
             android:drawablePadding="10dp"
-            android:drawableTint="#007AFF"
+            android:drawableTint="#3D5AFE"
             android:gravity="center_vertical"
             android:text="홈캠"
-            android:textColor="#000000"
+            android:textColor="#1C1C1E"
             android:textSize="28sp"
             android:textStyle="bold" />
 
@@ -52,7 +52,7 @@
         android:gravity="center"
         android:text="연결 중…"
         android:visibility="gone"
-        android:textColor="#8A8A8E"
+        android:textColor="#6E6E73"
         android:textSize="13sp" />
 
     <!-- 영상 -->
@@ -331,21 +331,21 @@
                 <TextView
                     android:id="@+id/actTalk"
                     style="@style/ActionButton"
-                    android:drawableStart="@drawable/ic_mic"
+                    android:drawableTop="@drawable/ic_mic"
                     android:text="양방향 대화" />
 
                 <TextView
                     android:id="@+id/actShot"
                     style="@style/ActionButton"
                     android:layout_marginStart="8dp"
-                    android:drawableStart="@drawable/ic_photo"
+                    android:drawableTop="@drawable/ic_photo"
                     android:text="스냅샷" />
 
                 <TextView
                     android:id="@+id/actRec"
                     style="@style/ActionButton"
                     android:layout_marginStart="8dp"
-                    android:drawableStart="@drawable/ic_rec"
+                    android:drawableTop="@drawable/ic_rec"
                     android:text="수동 녹화" />
             </LinearLayout>
 
@@ -353,28 +353,28 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:id="@+id/actRow2"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="10dp"
                 android:baselineAligned="false"
                 android:orientation="horizontal">
 
                 <TextView
                     android:id="@+id/actSay"
                     style="@style/ActionButton"
-                    android:drawableStart="@drawable/ic_volume_up"
+                    android:drawableTop="@drawable/ic_volume_up"
                     android:text="음성 방송" />
 
                 <TextView
                     android:id="@+id/actLight"
                     style="@style/ActionButton"
                     android:layout_marginStart="8dp"
-                    android:drawableStart="@drawable/ic_lightbulb"
+                    android:drawableTop="@drawable/ic_lightbulb"
                     android:text="LED" />
 
                 <TextView
                     android:id="@+id/actPreset"
                     style="@style/ActionButton"
                     android:layout_marginStart="8dp"
-                    android:drawableStart="@drawable/ic_place"
+                    android:drawableTop="@drawable/ic_place"
                     android:text="프리셋 위치" />
             </LinearLayout>
     </LinearLayout>

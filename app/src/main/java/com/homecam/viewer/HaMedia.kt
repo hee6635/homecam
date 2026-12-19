@@ -169,6 +169,13 @@ object HaMedia {
         }
     }
 
+    /** AI 비서가 카메라로 본 것 (HA input_text.homecam_look, 스크립트 '홈캠으로 보기'가 씀):
+     *  {"s":"look|done","t":unix 초,"p":"돌린 위치","l":"이름","b":"ymin,xmin,ymax,xmax (0~1000)"} — 없으면 null */
+    fun lookState(prefs: Prefs): JSONObject? = runCatching {
+        if (prefs.haToken.isBlank()) return null
+        JSONObject(JSONObject(rest(prefs, "/api/states/input_text.homecam_look")).optString("state", "{}"))
+    }.getOrNull()
+
     /** 폰 알림 서비스 목록 (notify.mobile_app_*) */
     fun notifyServices(prefs: Prefs): List<String> {
         val arr = JSONArray(rest(prefs, "/api/services"))

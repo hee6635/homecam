@@ -260,6 +260,8 @@ case "$1" in
         # voice assistant cues, called by assistd: listen (wake word heard, ready: blue) → heard (someone is talking: orange)
         # → think (blue/orange blinking, back to the home position and a nod) → speak (blue) → done (the LED setting again).
         # The LED setting in cam.conf is not changed. /mnt/data/etc/assist_fx.off turns this off.
+        # The app's AI 비서 screen reads the state from /tmp/assist_fx (assist.cgi ?fx=1), LED cues or not.
+        echo "$2 $(date +%s)" > /tmp/assist_fx
         [ -f /mnt/data/etc/assist_fx.off ] && exit 0
         FL=/tmp/assist_think
         led_rgb() {    # led_rgb BLUE(1/0): LED on in blue or orange

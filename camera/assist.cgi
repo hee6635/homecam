@@ -5,6 +5,17 @@
 #   GET ?rec=1|0      -> wake word recording on/off (assistd saves the mic to /tmp/wakerec; test mode
 #                        goes with it so a call only chimes). "rec_s" = seconds saved so far in all files
 printf 'Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\n\r\n'
+#   GET ?fx=1         -> just {"fx":"listen|heard|think|speak|done","at":unix seconds,"now":..,"q":"last question","a":"last answer"}
+#                        (polled every second by the AI 비서 screen)
+case "$QUERY_STRING" in
+    *fx=1*)
+        set -- $(cat /tmp/assist_fx 2>/dev/null)
+        js() { tr -d '\r' | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/ /g' | head -c 600; }
+        q=$(grep 'heard: ' /tmp/assist.log 2>/dev/null | tail -n 1 | sed 's/^.*heard: //' | js)
+        a=$(grep 'answer: ' /tmp/assist.log 2>/dev/null | tail -n 1 | sed 's/^.*answer: //' | js)
+        printf '{"fx":"%s","at":%d,"now":%d,"q":"%s","a":"%s"}\n' "${1:-done}" "${2:-0}" "$(date +%s)" "$q" "$a"
+        exit 0 ;;
+esac
 case "$QUERY_STRING" in
     *test=1*) touch /tmp/assist_test ;;
     *test=0*) rm -f /tmp/assist_test ;;

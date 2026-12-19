@@ -41,8 +41,201 @@ class AssistActivity : Activity() {
         build()
     }
 
-    override fun onResume() { super.onResume(); ui.post(tick); ui.post(countdown) }
-    override fun onPause() { ui.removeCallbacks(tick); ui.removeCallbacks(countdown); super.onPause() }
+    override fun onResume() { super.onResume(); ui.post(tick); ui.post(countdown); ui.post(fxPoll); startVideo() }
+    override fun onPause() { ui.removeCallbacks(tick); ui.removeCallbacks(countdown); ui.removeCallbacks(fxPoll); stopVideo(); super.onPause() }
+
+    // ───────── 실시간 무대: 영상 + 비서 상태 (부름 → 듣는 중 → 생각/보는 중 → 찾았어요) ─────────
+    private lateinit var videoLayout: org.videolan.libvlc.util.VLCVideoLayout
+    private lateinit var zoomLayer: android.widget.FrameLayout
+    private lateinit var overlay: LookOverlay
+    private lateinit var chip: TextView
+    private lateinit var chipDot: View
+    private lateinit var center: LinearLayout
+    private lateinit var centerTitle: TextView
+    private lateinit var centerSub: TextView
+    private lateinit var nowCard: LinearLayout
+    private lateinit var nowQ: TextView
+    private lateinit var nowA: TextView
+    private var libVlc: org.videolan.libvlc.LibVLC? = null
+    private var player: org.videolan.libvlc.MediaPlayer? = null
+    private var zoomed: android.graphics.RectF? = null      // 지금 확대해 보여 주는 자리
+    private var zoomOff = false                              // 무대를 눌러 확대를 끔 (다음에 찾을 때까지)
+    private var shownLookT = 0L                              // 이미 보여 준 '찾았어요'
+    private var foundUntil = 0L                              // 이때(카메라 시각, 초)까지 찾은 상자를 보여 줌
+    private var look: org.json.JSONObject? = null
+    private var lookBusy = false
+
+    private fun startVideo() {
+        if (player != null) return
+        val opts = arrayListOf("--drop-late-frames", "--skip-frames", "--no-audio")
+        if (!prefs.useUdp || Remote.via) opts += "--rtsp-tcp"
+        val vlc = org.videolan.libvlc.LibVLC(this, opts)
+        val mp = org.videolan.libvlc.MediaPlayer(vlc)
+        mp.attachViews(videoLayout, null, false, true)       // TextureView: 확대해도 깨끗하게
+        val media = org.videolan.libvlc.Media(vlc, android.net.Uri.parse(prefs.rtspUrl()))
+        media.setHWDecoderEnabled(true, false)
+        media.addOption(":network-caching=${prefs.cachingMs}")
+        mp.media = media
+        media.release()
+        mp.play()
+        libVlc = vlc; player = mp
+    }
+
+    private fun stopVideo() {
+        player?.let { it.stop(); it.detachViews(); it.release() }
+        libVlc?.release()
+        player = null; libVlc = null
+    }
+
+    /** 1초마다: 카메라의 비서 상태(assist.cgi ?fx=1), 생각하는 동안에는 HA 의 '본 것'도 */
+    private val fxPoll = object : Runnable {
+        override fun run() {
+            Thread {
+                val j = runCatching {
+                    okhttp3.OkHttpClient().newCall(okhttp3.Request.Builder().url(prefs.assistUrl("fx=1")).build()).execute()
+                        .use { org.json.JSONObject(it.body!!.string()) }
+                }.getOrNull()
+                val fx = j?.optString("fx") ?: "done"
+                val needLook = look == null || fx == "think" || fx == "speak" || fx == "heard"
+                if (needLook && !lookBusy) { lookBusy = true; HaMedia.lookState(prefs)?.let { look = it }; lookBusy = false }
+                ui.post { if (!isFinishing && j != null) render(j) }
+            }.start()
+            ui.postDelayed(this, 1000)
+        }
+    }
+
+    private fun parseBox(s: String): android.graphics.RectF? {
+        val v = s.split(',').mapNotNull { it.trim().toFloatOrNull() }
+        if (v.size != 4) return null
+        val r = android.graphics.RectF(v[1] / 1000f, v[0] / 1000f, v[3] / 1000f, v[2] / 1000f)
+        r.sort()
+        if (r.width() < 0.01f || r.height() < 0.01f || r.left < 0f || r.top < 0f || r.right > 1.001f || r.bottom > 1.001f) return null
+        return r
+    }
+
+    private fun render(j: org.json.JSONObject) {
+        val fx = j.optString("fx", "done")
+        val now = j.optLong("now")
+        val age = now - j.optLong("at")
+        val lk = look
+        val lkAge = if (lk != null) now - lk.optLong("t") else 9999
+        val q = j.optString("q"); val a = j.optString("a")
+        var mode = LookOverlay.Mode.NONE
+        var chipText = "실시간"
+        var chipColor = Ui.RED
+        var title = ""; var sub = ""
+        when {
+            fx == "listen" && age < 40 -> { mode = LookOverlay.Mode.CALL; chipText = "불렀어요"; chipColor = Ui.ACCENT; title = "\"홈캠\" 불렀어요"; sub = "말씀하세요" }
+            fx == "heard" && age < 40 -> { mode = LookOverlay.Mode.LISTEN; chipText = "듣는 중…"; chipColor = Ui.ORANGE }
+            fx == "think" && age < 90 && lk?.optString("s") == "look" && lkAge < 60 -> {
+                mode = LookOverlay.Mode.LOOK; chipText = "보는 중…"; chipColor = Ui.PURPLE
+                val p = lk.optString("p")
+                sub = if (p.isNotEmpty() && p != "기본 위치") "$p 쪽으로 돌려서 보는 중" else "사진을 찍어 AI에게 보냈어요"
+            }
+            fx == "think" && age < 90 -> { mode = LookOverlay.Mode.THINK; chipText = "생각 중…"; chipColor = Ui.ACCENT }
+        }
+        // 찾았어요: 새로 본 결과에 상자가 있으면 25초 동안 보여 줌
+        if (lk != null && lk.optString("s") == "done" && lkAge < 30) {
+            val t = lk.optLong("t")
+            val b = parseBox(lk.optString("b"))
+            if (b != null && t != shownLookT) { shownLookT = t; foundUntil = now + 25; zoomOff = false; overlay.box = b; overlay.label = lk.optString("l") }
+        }
+        if (mode != LookOverlay.Mode.CALL && mode != LookOverlay.Mode.LISTEN && now < foundUntil && overlay.box != null) {
+            mode = LookOverlay.Mode.FOUND; chipColor = Ui.GREEN
+            chipText = if (overlay.label.isNotEmpty()) "찾았어요 · ${overlay.label}" else "찾았어요"
+        }
+        if (mode == LookOverlay.Mode.NONE && fx == "speak" && age < 60) { chipText = "대답하는 중"; chipColor = Ui.ACCENT }
+        overlay.mode = mode
+        chip.text = chipText
+        chipDot.background = round(chipColor, 4)
+        centerTitle.text = title; centerTitle.visibility = if (title.isEmpty()) View.GONE else View.VISIBLE
+        centerSub.text = sub; centerSub.visibility = if (sub.isEmpty()) View.GONE else View.VISIBLE
+        center.visibility = if (title.isEmpty() && sub.isEmpty()) View.GONE else View.VISIBLE
+        zoomTo(if (mode == LookOverlay.Mode.FOUND && !zoomOff) overlay.box else null)
+
+        // 방금 한 대화
+        if (q.isNotEmpty() || a.isNotEmpty()) {
+            nowCard.visibility = View.VISIBLE
+            nowQ.text = if (fx == "heard" || (fx == "listen" && age < 40)) "듣는 중…" else "\"$q\""
+            nowA.text = when {
+                fx == "think" && age < 90 -> if (mode == LookOverlay.Mode.LOOK) "카메라로 보고 있어요…" else "생각하고 있어요…"
+                fx == "listen" || fx == "heard" -> ""
+                else -> a
+            }
+            nowA.visibility = if (nowA.text.isEmpty()) View.GONE else View.VISIBLE
+        }
+    }
+
+    /** 찾은 자리를 화면 가운데로 크게 (최대 2.5배), null 이면 원래대로 */
+    private fun zoomTo(b: android.graphics.RectF?) {
+        if (b == zoomed) return
+        zoomed = b
+        val w = zoomLayer.width.toFloat(); val h = zoomLayer.height.toFloat()
+        if (b == null || w == 0f) {
+            zoomLayer.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).setDuration(380)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+            return
+        }
+        val s = (0.55f / maxOf(b.width(), b.height())).coerceIn(1f, 2.5f)
+        zoomLayer.pivotX = w / 2; zoomLayer.pivotY = h / 2
+        val maxX = (s - 1) * w / 2; val maxY = (s - 1) * h / 2
+        val tx = (-(b.centerX() * w - w / 2) * s).coerceIn(-maxX, maxX)
+        val ty = (-(b.centerY() * h - h / 2) * s).coerceIn(-maxY, maxY)
+        zoomLayer.animate().scaleX(s).scaleY(s).translationX(tx).translationY(ty).setDuration(520)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+    }
+
+    private fun buildStage(body: LinearLayout) {
+        val stage = object : android.widget.FrameLayout(this) {
+            override fun onMeasure(ws: Int, hs: Int) {
+                val w = MeasureSpec.getSize(ws)
+                super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(w * 9 / 16, MeasureSpec.EXACTLY))
+            }
+        }
+        stage.background = round(0xFF1C1C1E.toInt(), 24)
+        stage.clipToOutline = true
+        zoomLayer = android.widget.FrameLayout(this)
+        videoLayout = org.videolan.libvlc.util.VLCVideoLayout(this)
+        zoomLayer.addView(videoLayout, android.widget.FrameLayout.LayoutParams(-1, -1))
+        overlay = LookOverlay(this)
+        zoomLayer.addView(overlay, android.widget.FrameLayout.LayoutParams(-1, -1))
+        stage.addView(zoomLayer, android.widget.FrameLayout.LayoutParams(-1, -1))
+        // 누르면 확대 끄기/다시 켜기
+        stage.setOnClickListener {
+            if (overlay.mode == LookOverlay.Mode.FOUND) { zoomOff = !zoomOff; zoomTo(if (zoomOff) null else overlay.box) }
+        }
+
+        val pill = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(0xEBFFFFFF.toInt(), 12)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        chipDot = View(this).apply { background = round(Ui.RED, 4) }
+        pill.addView(chipDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(6) })
+        chip = text("실시간", 12f, Ui.LABEL, true)
+        pill.addView(chip)
+        stage.addView(pill, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(12), 0, 0) })
+
+        center = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = round(0xEBFFFFFF.toInt(), 18)
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            visibility = View.GONE
+        }
+        centerTitle = text("", 19f, Ui.LABEL, true).apply { gravity = Gravity.CENTER }
+        centerSub = text("", 12f, SUB).apply { gravity = Gravity.CENTER }
+        center.addView(centerTitle); center.addView(centerSub)
+        stage.addView(center, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(14) })
+
+        body.addView(stage, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+
+        // 방금 한 대화 카드
+        nowCard = group(body).apply { visibility = View.GONE }
+        nowQ = text("", 13f, SUB)
+        nowA = text("", 16f, Ui.LABEL).apply { setPadding(0, dp(4), 0, 0); setLineSpacing(0f, 1.15f) }
+        nowCard.addView(nowQ); nowCard.addView(nowA)
+    }
 
     /** 도는 타이머: 남은 시간 칸과 끝나는 시각(ms) — 1초마다 다시 씀 */
     private val running = ArrayList<Pair<TextView, Long>>()
@@ -107,9 +300,8 @@ class AssistActivity : Activity() {
 
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(24)) }
 
-        // 제미나이로 그린 비서 그림
-        body.addView(android.widget.ImageView(this).apply { setImageResource(R.drawable.art_assistant); scaleType = android.widget.ImageView.ScaleType.FIT_CENTER; background = round(PANEL, 14) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(150)).apply { bottomMargin = dp(12) })
+        // 실시간 영상 + 비서 상태
+        buildStage(body)
         val g1 = group(body)
         status = text("카메라에서 불러오는 중…", 14f)
         g1.addView(status)
@@ -122,7 +314,7 @@ class AssistActivity : Activity() {
         tr.addView(tcol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         swTest = Switch(this).apply {
             thumbTintList = ColorStateList.valueOf(Color.WHITE)
-            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Ui.GREEN, 0xFFE3E3E8.toInt()))
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Ui.GREEN, 0xFFE5E5EA.toInt()))
             setOnCheckedChangeListener { _, on -> if (!ignoreSwitch) load(if (on) "test=1" else "test=0") }
         }
         tr.addView(swTest)
@@ -136,7 +328,7 @@ class AssistActivity : Activity() {
         rr.addView(rcol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         swRec = Switch(this).apply {
             thumbTintList = ColorStateList.valueOf(Color.WHITE)
-            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Ui.RED, 0xFFE3E3E8.toInt()))
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Ui.RED, 0xFFE5E5EA.toInt()))
             setOnCheckedChangeListener { _, on -> if (!ignoreSwitch) load(if (on) "rec=1" else "rec=0") }
         }
         rr.addView(swRec)

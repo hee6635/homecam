@@ -95,9 +95,9 @@ class PresetSheet(
     }
 
     private fun card(dashed: Boolean = false) = GradientDrawable().apply {
-        setColor(if (dashed) 0x14007AFF else Ui.PANEL)
+        setColor(if (dashed) 0x143D5AFE else Ui.PANEL)
         cornerRadius = 16 * dp
-        if (dashed) setStroke(px(1), 0x88007AFF.toInt(), 6 * dp, 4 * dp) else setStroke(px(1), Ui.LINE)
+        if (dashed) setStroke(px(1), 0x883D5AFE.toInt(), 6 * dp, 4 * dp) else setStroke(px(1), Ui.LINE)
     }
 
     private fun icon(res: Int, tint: Int, size: Int) = ImageView(ctx).apply {

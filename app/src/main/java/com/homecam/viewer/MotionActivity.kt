@@ -100,7 +100,7 @@ class MotionActivity : Activity() {
     private fun switch(on: Boolean) = Switch(this).apply {
         isChecked = on
         thumbTintList = ColorStateList.valueOf(Color.WHITE)
-        trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Ui.GREEN, 0xFFE3E3E8.toInt()))
+        trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Ui.GREEN, 0xFFE5E5EA.toInt()))
     }
 
     /** 여러 개 중 하나 고르기 (값 목록) */
@@ -339,7 +339,7 @@ class MotionActivity : Activity() {
         private val pLow = Paint().apply { color = 0xFFD1D1D6.toInt() }
         private val pHi = Paint().apply { color = 0xFFFF9F0A.toInt() }
         private val pThr = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF007AFF.toInt(); strokeWidth = d; style = Paint.Style.STROKE
+            color = 0xFF3D5AFE.toInt(); strokeWidth = d; style = Paint.Style.STROKE
             pathEffect = DashPathEffect(floatArrayOf(4 * d, 3 * d), 0f)
         }
         override fun onDraw(c: Canvas) {

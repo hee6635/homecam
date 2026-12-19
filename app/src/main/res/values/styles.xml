@@ -30,7 +30,7 @@
         <item name="android:background">@drawable/btn_icon</item>
         <item name="android:padding">11dp</item>
         <item name="android:scaleType">fitCenter</item>
-        <item name="android:tint">#FF007AFF</item>
+        <item name="android:tint">#FF3D5AFE</item>
     </style>
 
     <!-- 상단 바 글자 칩 (화질) -->
@@ -104,16 +104,20 @@
     <!-- 아래 기능 버튼 -->
     <style name="ActionButton">
         <item name="android:layout_width">0dp</item>
-        <item name="android:layout_height">50dp</item>
+        <item name="android:layout_height">74dp</item>
         <item name="android:layout_weight">1</item>
         <item name="android:background">@drawable/bg_action</item>
-        <item name="android:gravity">center_vertical</item>
-        <item name="android:paddingStart">12dp</item>
-        <item name="android:paddingEnd">6dp</item>
-        <item name="android:drawablePadding">8dp</item>
-        <item name="android:drawableTint">#007AFF</item>
-        <item name="android:textColor">#000000</item>
-        <item name="android:textSize">14sp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingTop">12dp</item>
+        <item name="android:paddingBottom">8dp</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:drawablePadding">6dp</item>
+        <item name="android:drawableTint">#1C1C1E</item>
+        <item name="android:textColor">#3C3C43</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
         <item name="android:clickable">true</item>
         <item name="android:focusable">true</item>
     </style>
@@ -128,8 +132,8 @@
         <item name="android:paddingTop">8dp</item>
         <item name="android:paddingBottom">6dp</item>
         <item name="android:drawablePadding">3dp</item>
-        <item name="android:drawableTint">#8A8A8E</item>
-        <item name="android:textColor">#8A8A8E</item>
+        <item name="android:drawableTint">#6E6E73</item>
+        <item name="android:textColor">#6E6E73</item>
         <item name="android:textSize">12sp</item>
         <item name="android:clickable">true</item>
         <item name="android:focusable">true</item>

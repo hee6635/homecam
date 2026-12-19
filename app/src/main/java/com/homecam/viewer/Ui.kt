@@ -30,25 +30,25 @@ import android.widget.TextView
 /**
  * 앱 공통 디자인 규칙 (애플 라이트 모드).
  *
- * - 색: 옅은 회색 바탕(F2F2F7) 위에 흰 묶음 판, 글자는 검정/회색 두 단계, 강조는 파랑 하나. 영상 칸만 검정.
+ * - 색: 흰 바탕(FFFFFF) 위에 옅은 회색 묶음 판(F2F2F7), 글자는 검정/회색 두 단계, 강조는 파랑 하나. 영상 칸만 검정.
  * - 누르는 순간 반응: 눌리는 즉시 살짝 작아지고 흐려졌다가, 손을 떼면 부드럽게 제자리로(튐 없이).
  * - 글자: 큰 글자일수록 자간을 좁힘 (20sp 이상 -0.02em, 17sp 이상 -0.01em).
  */
 object Ui {
-    const val BG = 0xFFF2F2F7.toInt()          // 바탕 (묶음 목록 뒤)
-    const val PANEL = 0xFFFFFFFF.toInt()       // 묶음 판
-    const val PANEL2 = 0xFFE9E9EE.toInt()      // 판 위의 칩·버튼 바탕
-    const val LINE = 0xFFE3E3E8.toInt()        // 구분선
-    const val LABEL = 0xFF000000.toInt()
+    const val BG = 0xFFFFFFFF.toInt()          // 바탕 (묶음 목록 뒤)
+    const val PANEL = 0xFFF2F2F7.toInt()       // 묶음 판
+    const val PANEL2 = 0xFFE5E5EA.toInt()      // 판 위의 칩·버튼 바탕
+    const val LINE = 0xFFE5E5EA.toInt()        // 구분선
+    const val LABEL = 0xFF1C1C1E.toInt()
     const val LABEL2 = 0xFF3C3C43.toInt()      // 덜 중요한 본문
-    const val SUB = 0xFF8A8A8E.toInt()         // 보조 글자
-    const val ACCENT = 0xFF007AFF.toInt()      // 파랑
+    const val SUB = 0xFF6E6E73.toInt()         // 보조 글자
+    const val ACCENT = 0xFF3D5AFE.toInt()      // 파랑
     const val ORANGE = 0xFFFF9500.toInt()
     const val RED = 0xFFFF3B30.toInt()
     const val GREEN = 0xFF34C759.toInt()
     const val PURPLE = 0xFFAF52DE.toInt()
-    const val NAV_BG = 0xF2FFFFFF.toInt()      // 떠 있는 아래 탭 (반투명 흰색)
-    const val NAV_OFF = 0xFF8A8A8E.toInt()
+    const val NAV_BG = 0xF7F2F2F7.toInt()      // 떠 있는 아래 탭 (반투명 흰색)
+    const val NAV_OFF = 0xFF6E6E73.toInt()
 
     private const val TAG_PRESS = 0x48434d01
     private const val TAG_TYPE = 0x48434d02
@@ -111,7 +111,7 @@ object Ui {
     /** 아이폰 스위치 색 (켜면 초록) */
     fun iosSwitch(s: Switch, on: Int = GREEN) {
         s.thumbTintList = ColorStateList.valueOf(Color.WHITE)
-        s.trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(on, 0xFFE3E3E8.toInt()))
+        s.trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(on, 0xFFE5E5EA.toInt()))
     }
 
     /** 떠 있는 아래 탭의 한 칸 색 */

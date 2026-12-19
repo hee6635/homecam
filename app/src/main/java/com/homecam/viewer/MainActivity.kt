@@ -116,7 +116,8 @@ class MainActivity : Activity() {
         sizeIcons(btnRec, 15)
         sizeIcons(findViewById(R.id.title), 21)
         listOf(R.id.actTalk, R.id.actShot, R.id.actRec, R.id.actSay, R.id.actLight, R.id.actPreset)
-            .forEach { sizeIcons(findViewById(it), 20) }
+            .forEach { sizeIcons(findViewById(it), 22) }
+        pastelActions()
         floatNav()
         Ui.install(this)
 
@@ -316,7 +317,7 @@ class MainActivity : Activity() {
         }
         val card = findViewById<View>(R.id.videoCard)
         val lp = card.layoutParams as LinearLayout.LayoutParams
-        val m = if (land) 0 else (6 * dp).toInt()        // 세로: 양옆 여백을 줄여 영상을 크게
+        val m = if (land) 0 else (14 * dp).toInt()       // 세로: 둥근 카드로 양옆 여백
         lp.setMargins(m, if (land) 0 else (8 * dp).toInt(), m, 0)
         lp.height = if (land) 0 else ViewGroup.LayoutParams.WRAP_CONTENT
         lp.weight = if (land) 1f else 0f
@@ -387,6 +388,23 @@ class MainActivity : Activity() {
             tv.compoundDrawablePadding = (2 * dp).toInt()
             tv.background = null
             sizeIcons(tv, 20)
+        }
+    }
+
+    /** 기능 버튼: 둥근 파스텔 판 + 같은 계열의 진한 아이콘 (시안 A+D) */
+    private fun pastelActions() {
+        val c = mapOf(
+            R.id.actTalk to (0xFFDCE8FF.toInt() to 0xFF1E2E8C.toInt()),
+            R.id.actShot to (0xFFFFF0CC.toInt() to 0xFF7A5200.toInt()),
+            R.id.actRec to (0xFFFFE1DC.toInt() to 0xFFE5482F.toInt()),
+            R.id.actSay to (0xFFDDF3E4.toInt() to 0xFF1F6B3A.toInt()),
+            R.id.actLight to (0xFFEFE3FF.toInt() to 0xFF5B2A86.toInt()),
+            R.id.actPreset to (0xFFF2F2F7.toInt() to 0xFF1C1C1E.toInt()))
+        for ((id, col) in c) {
+            val tv = findViewById<TextView>(id)
+            tv.background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x1F000000),
+                android.graphics.drawable.GradientDrawable().apply { setColor(col.first); cornerRadius = 22 * dp }, null)
+            tv.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(col.second)
         }
     }
 
@@ -801,8 +819,8 @@ class MainActivity : Activity() {
         tv.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
             when {
                 speaking -> 0xFFFF453A.toInt()
-                on -> 0xFF34C759.toInt()
-                else -> Ui.ACCENT
+                on -> 0xFF1F8A4C.toInt()
+                else -> 0xFF1E2E8C.toInt()
             })
         tv.alpha = 1f
         findViewById<ImageButton>(R.id.landTalk).imageTintList = android.content.res.ColorStateList.valueOf(
@@ -835,7 +853,7 @@ class MainActivity : Activity() {
             when {
                 led == "blue" -> Ui.ACCENT
                 on -> Ui.ORANGE
-                else -> 0xFF8E8E93.toInt()
+                else -> 0xFF5B2A86.toInt()
             })
         tv.alpha = if (led == null) 0.6f else 1f
     }
@@ -920,7 +938,7 @@ class MainActivity : Activity() {
             else -> "수동 녹화"
         }
         actRec.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
-            if (recording) Ui.RED else Ui.ACCENT)
+            if (recording) Ui.RED else 0xFFE5482F.toInt())
         updateStatusLine()
         if (recording && recBlink == null) {
             recBlink = android.animation.ObjectAnimator.ofFloat(actRec, "alpha", 1f, 0.45f).apply {
