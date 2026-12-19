@@ -39,6 +39,14 @@ CHUNK = 1280                      # 80 ms, what openWakeWord wants
 PRE_S, POST_S = 2.0, 0.5          # clip = 2 s before the peak score + 0.5 s after
 HOLD = int(POST_S * RATE / CHUNK)  # chunks to wait after the peak before cutting
 TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
+if not TOKEN:
+    # under s6-overlay the add-on token is kept here rather than in our environment
+    for p in ("/run/s6/container_environment/SUPERVISOR_TOKEN", "/var/run/s6/container_environment/SUPERVISOR_TOKEN"):
+        try:
+            TOKEN = open(p).read().strip()
+            break
+        except OSError:
+            pass
 HOMECAM = re.compile(r"홈\s*[캠켐컴깸캄갬]|home\s*cam", re.I)
 
 for d in ("pos", "neg", "unknown"):
@@ -52,7 +60,7 @@ def log(*a):
 mpath = f"/share/openwakeword/{opt['model']}.tflite"
 model = Model(wakeword_models=[mpath], inference_framework="tflite")
 NAME = list(model.models.keys())[0]
-log(f"model {NAME} ({mpath}), candidates from score {LOW}, at most {MAXDAY} a day, stt {STT} {LANG}")
+log(f"model {NAME} ({mpath}), candidates from score {LOW}, at most {MAXDAY} a day, stt {STT} {LANG}, HA access {'yes' if TOKEN else 'NO'}")
 
 
 def stt(pcm: bytes):
@@ -67,6 +75,10 @@ def stt(pcm: bytes):
         with urllib.request.urlopen(req, timeout=30) as r:
             j = json.loads(r.read().decode())
         return (j.get("text") or "").strip() if j.get("result") == "success" else None
+    except urllib.error.HTTPError as e:
+        body = e.read()[:200].decode(errors="replace").replace("\n", " ")
+        log(f"stt failed: HTTP {e.code} {body}")
+        return None
     except Exception as e:  # noqa: BLE001
         log("stt failed:", e)
         return None
@@ -100,6 +112,33 @@ def handle(stamp: datetime.datetime, score: float, pcm: bytes):
     with open(f"{OUT}/log.csv", "a", encoding="utf-8") as f:
         f.write(f"{stamp.isoformat(timespec='seconds')},{score:.2f},{folder},\"{(text or '').replace(chr(34), '')}\"\n")
     log(f"{folder:7s} {score:.2f} {name} {text or ''}")
+
+
+def resort_unknown():
+    """clips left in unknown/ (speech check failed earlier): try the speech check again and move them"""
+    names = sorted(n for n in os.listdir(f"{OUT}/unknown") if n.endswith(".wav"))
+    if not names or not TOKEN:
+        return
+    moved = {"pos": 0, "neg": 0}
+    for name in names:
+        try:
+            with wave.open(f"{OUT}/unknown/{name}", "rb") as w:
+                pcm = w.readframes(w.getnframes())
+        except Exception:  # noqa: BLE001
+            continue
+        text = stt(pcm)
+        if not text:
+            continue
+        folder = "pos" if HOMECAM.search(text) else "neg"
+        os.replace(f"{OUT}/unknown/{name}", f"{OUT}/{folder}/{name}")
+        moved[folder] += 1
+        with open(f"{OUT}/log.csv", "a", encoding="utf-8") as f:
+            f.write(f"{name[:15]},{name[16:18]},{folder},\"{text.replace(chr(34), '')}\",resorted\n")
+        log(f"re-sorted {name} -> {folder} {text}")
+    log(f"re-sorted old clips: {moved['pos']} homecam, {moved['neg']} other, {len(names) - sum(moved.values())} still unknown")
+
+
+threading.Thread(target=resort_unknown, daemon=True).start()
 
 
 def frames():
