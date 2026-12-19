@@ -53,6 +53,21 @@ object Ui {
     private const val TAG_PRESS = 0x48434d01
     private const val TAG_TYPE = 0x48434d02
 
+    /** 화면을 위 상태 막대(시계·날짜)와 아래 제스처 막대 안쪽으로: 막대가 숨으면(전체화면) 여백도 0 */
+    fun fitBars(root: View) {
+        root.setOnApplyWindowInsetsListener { v, ins ->
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                val b = ins.getInsets(android.view.WindowInsets.Type.systemBars())
+                v.setPadding(b.left, b.top, b.right, b.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(ins.systemWindowInsetLeft, ins.systemWindowInsetTop, ins.systemWindowInsetRight, ins.systemWindowInsetBottom)
+            }
+            ins
+        }
+        root.requestApplyInsets()
+    }
+
     /** 이 화면 전체에 누름 반응·자간을 적용하고, 나중에 생기는 뷰에도 계속 적용 */
     fun install(a: Activity) {
         a.window.statusBarColor = BG

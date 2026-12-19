@@ -392,6 +392,7 @@ class PlaybackActivity : Activity() {
         scroll.addView(body)
         root.addView(scroll, LinearLayout.LayoutParams(match(), 0, 1f))
         setContentView(frame)
+        Ui.fitBars(frame)
         Ui.install(this)
 
         // ── 떠 있는 아래 탭: 실시간 · 녹화영상 · 설정
@@ -408,7 +409,7 @@ class PlaybackActivity : Activity() {
             }
             val c = Ui.navColor(on)
             col.addView(ImageView(this).apply { setImageResource(res); imageTintList = ColorStateList.valueOf(c) }, LinearLayout.LayoutParams(dp(20), dp(20)))
-            col.addView(text(label, 10f, c, on))
+            col.addView(text(label, 10f, c, on).apply { gravity = Gravity.CENTER; maxLines = 1 }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
             nav.addView(col, LinearLayout.LayoutParams(0, match(), 1f))
         }
         navItem(R.drawable.ic_videocam, "실시간", false) { finish() }

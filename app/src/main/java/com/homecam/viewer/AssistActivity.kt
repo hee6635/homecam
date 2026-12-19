@@ -359,7 +359,7 @@ class AssistActivity : Activity() {
             }
             val c = Ui.navColor(on)
             col.addView(android.widget.ImageView(this).apply { setImageResource(res); imageTintList = ColorStateList.valueOf(c) }, LinearLayout.LayoutParams(dp(20), dp(20)))
-            col.addView(text(label, 10f, c, on))
+            col.addView(text(label, 10f, c, on).apply { gravity = Gravity.CENTER; maxLines = 1 }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
             nav.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         }
         navItem(R.drawable.ic_videocam, "실시간", false) { finish() }
@@ -376,6 +376,7 @@ class AssistActivity : Activity() {
         }
         frame.addView(nav, android.widget.FrameLayout.LayoutParams(dp(300), dp(56), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(16) })
         setContentView(frame)
+        Ui.fitBars(frame)
         Ui.install(this)
     }
 
