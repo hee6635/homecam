@@ -1,5 +1,5 @@
 name: 홈캠 타임랩스
-version: "1.0.1"
+version: "1.0.2"
 slug: homecam_timelapse
 description: 홈캠이 베란다를 볼 때 몇 초마다 한 장씩 모아 한 시간마다 영상으로 압축해요 (/media/timelapse)
 url: https://github.com/hee6635/homecam

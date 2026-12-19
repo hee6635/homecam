@@ -45,7 +45,25 @@ build_day() {
     for f in "$HR/$day"/*.mp4; do echo "file '$f'" >> "$list"; done
     if ffmpeg -nostdin -hide_banner -loglevel error -y -f concat -safe 0 -i "$list" -c copy -movflags +faststart \
         -f mp4 "$OUT/.$day.part"; then
+        # frame times for the whole day: one HHMMSS per frame (hours from before this existed get
+        # their frames spread evenly over the hour)
+        local f t n i sec hh
+        : > "$OUT/.$day.times"
+        for f in "$HR/$day"/*.mp4; do
+            t="${f%.mp4}.txt"
+            if [ -s "$t" ]; then
+                cat "$t" >> "$OUT/.$day.times"
+            else
+                n=$(ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$f")
+                hh=$(basename "$f" .mp4)
+                for ((i = 0; i < ${n:-0}; i++)); do
+                    sec=$(( i * 3600 / n ))
+                    printf '%s%02d%02d\n' "$hh" $((sec / 60)) $((sec % 60)) >> "$OUT/.$day.times"
+                done
+            fi
+        done
         mv -f "$OUT/.$day.part" "$OUT/$day.mp4"
+        mv -f "$OUT/.$day.times" "$OUT/$day.times.txt"
     else
         rm -f "$OUT/.$day.part"
     fi
@@ -68,6 +86,8 @@ encode_pending() {
                 -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -preset slow -crf "$CRF" -pix_fmt yuv420p \
                 -movflags +faststart -f mp4 "$HR/$day/$hh.part"; then
                 mv -f "$HR/$day/$hh.part" "$HR/$day/$hh.mp4"
+                # the real time of each frame (HHMMSS, same order as the glob), for the app's timeline
+                ls "$d"/*.jpg | sed 's#.*/##; s/\.jpg$//' > "$HR/$day/$hh.txt"
                 log "$day $hh: $n frames -> $(( $(stat -c %s "$HR/$day/$hh.mp4") / 1024 )) KB in $(( $(date +%s) - t0 )) s"
                 build_day "$day"
             else
@@ -85,7 +105,7 @@ encode_pending() {
     for f in "$OUT"/*.mp4; do
         [ -e "$f" ] || continue
         day=$(basename "$f" .mp4)
-        [[ "$day" =~ ^[0-9]{8}$ ]] && [ "$day" \< "$cut" ] && { rm -f "$f"; log "removed $day"; }
+        [[ "$day" =~ ^[0-9]{8}$ ]] && [ "$day" \< "$cut" ] && { rm -f "$f" "$OUT/$day.times.txt"; log "removed $day"; }
     done
     for d in "$HR"/* "$RAW"/*; do
         [ -d "$d" ] || continue
@@ -97,6 +117,12 @@ encode_pending() {
 
 log "camera $CAM, every $IV s, keep $KEEP days, only veranda $ONLY, width $W, crf $CRF"
 rm -rf /tmp/enc.lock
+# days made before frame times existed: write their times file once
+for d in "$HR"/*; do
+    [ -d "$d" ] || continue
+    day=$(basename "$d")
+    [ -e "$OUT/$day.times.txt" ] || build_day "$day"
+done
 grab &
 encode_pending "$(date +%Y%m%d/%H)" &
 
