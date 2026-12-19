@@ -30,7 +30,7 @@ class JoystickView @JvmOverloads constructor(
         color = 0x55FFFFFF
     }
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xDDFFFFFF.toInt() }
-    private val arrowActive = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B9BFF.toInt() }
+    private val arrowActive = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0A84FF.toInt() }
     private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val knobRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -72,7 +72,7 @@ class JoystickView @JvmOverloads constructor(
         drawArrow(canvas, cx + d, cy, 1f, 0f, a, dd.endsWith("right"))
         knobPaint.shader = RadialGradient(
             knobX - knobR * 0.3f, knobY - knobR * 0.4f, knobR * 1.4f,
-            intArrayOf(0xFF8A97A8.toInt(), 0xFF46546A.toInt()), null, Shader.TileMode.CLAMP,
+            intArrayOf(0xFF8E8E93.toInt(), 0xFF46546A.toInt()), null, Shader.TileMode.CLAMP,
         )
         canvas.drawCircle(knobX, knobY, knobR, knobPaint)
         canvas.drawCircle(knobX, knobY, knobR, knobRim)

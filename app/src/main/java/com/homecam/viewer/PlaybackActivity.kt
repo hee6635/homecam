@@ -207,7 +207,7 @@ class PlaybackActivity : Activity() {
     }
 
     /** 테두리 있는 알약 버튼 */
-    private fun pill(s: String, bold: Boolean = false, onClick: () -> Unit) = text(s, 13f, 0xFFD5DCE6.toInt(), bold).apply {
+    private fun pill(s: String, bold: Boolean = false, onClick: () -> Unit) = text(s, 13f, 0xFFE5E5EA.toInt(), bold).apply {
         gravity = Gravity.CENTER
         background = round(PANEL, 16, LINE2)
         setPadding(dp(11), 0, dp(11), 0)
@@ -216,7 +216,7 @@ class PlaybackActivity : Activity() {
 
     private fun setPillOn(v: TextView, on: Boolean) {
         v.background = if (on) round(ACCENT, 16) else round(PANEL, 16, LINE2)
-        v.setTextColor(if (on) Color.WHITE else 0xFFD5DCE6.toInt())
+        v.setTextColor(if (on) Color.WHITE else 0xFFE5E5EA.toInt())
     }
 
     private fun icon(res: Int, size: Int, tint: Int = Color.WHITE, onClick: () -> Unit) = ImageView(this).apply {
@@ -248,7 +248,7 @@ class PlaybackActivity : Activity() {
         topBar.addView(tc, LinearLayout.LayoutParams(0, wrap(), 1f))
         btnSelect = pill("선택") { setSelecting(!selecting) }
         topBar.addView(btnSelect, LinearLayout.LayoutParams(wrap(), dp(32)))
-        topBar.addView(icon(R.drawable.ic_settings, 44, 0xFFCFD6E0.toInt()) {
+        topBar.addView(icon(R.drawable.ic_settings, 44, 0xFFD1D1D6.toInt()) {
             startActivity(Intent(this, MotionActivity::class.java))
         }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(4) })
         root.addView(topBar)
@@ -267,12 +267,12 @@ class PlaybackActivity : Activity() {
             background = round(0x99000000.toInt(), 6, 0x30FFFFFF)
             setPadding(dp(7), dp(3), dp(7), dp(3))
             val s = android.text.SpannableString(text)
-            s.setSpan(android.text.style.ForegroundColorSpan(0xFFFF4D4D.toInt()), 0, 1, 0)
+            s.setSpan(android.text.style.ForegroundColorSpan(0xFFFF453A.toInt()), 0, 1, 0)
             text = s
         }
         videoBox.addView(badge, FrameLayout.LayoutParams(wrap(), wrap(), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(10), dp(10), 0) })
         motionTag = text("움직임", 11f, 0xFF1A1206.toInt(), true).apply {
-            background = round(0xE6FF9F1C.toInt(), 5)
+            background = round(0xE6FF9F0A.toInt(), 5)
             setPadding(dp(6), dp(2), dp(6), dp(2))
             visibility = View.GONE
         }
@@ -285,9 +285,9 @@ class PlaybackActivity : Activity() {
             background = round(0xB80A1018.toInt(), 20, 0x24FFFFFF)
             setPadding(dp(6), dp(2), dp(6), dp(2))
         }
-        fun vItem(res: Int, label: String, onClick: () -> Unit) = text("  $label", 12f, 0xFFE5EBF2.toInt()).apply {
+        fun vItem(res: Int, label: String, onClick: () -> Unit) = text("  $label", 12f, 0xFFE5E5EA.toInt()).apply {
             setCompoundDrawablesRelative(getDrawable(res)?.apply { setBounds(0, 0, dp(16), dp(16)) }, null, null, null)
-            compoundDrawableTintList = ColorStateList.valueOf(0xFFE5EBF2.toInt())
+            compoundDrawableTintList = ColorStateList.valueOf(0xFFE5E5EA.toInt())
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(4), dp(8), dp(4))
             setOnClickListener { onClick() }
@@ -315,7 +315,7 @@ class PlaybackActivity : Activity() {
         }
         val date = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = round(0xFF121B27.toInt(), 18, LINE2)
+            background = round(0xFF000000.toInt(), 18, LINE2)
             setPadding(dp(4), 0, dp(4), 0)
         }
         date.addView(text("‹", 20f, SUB).apply { gravity = Gravity.CENTER; setOnClickListener { stepDay(-1) } }, LinearLayout.LayoutParams(dp(40), match()))
@@ -369,7 +369,7 @@ class PlaybackActivity : Activity() {
         }
         leg(ORANGE, "움직임"); leg(HA_COLOR, "홈어시스턴트 녹화"); leg(SD_COLOR, "SD카드")
         timeBox.addView(legend)
-        timeBox.addView(text("끌어서 이동 · 두 손가락으로 시간대 확대/축소", 11f, 0xFF6F7D90.toInt()).apply { gravity = Gravity.CENTER })
+        timeBox.addView(text("끌어서 이동 · 두 손가락으로 시간대 확대/축소", 11f, 0xFF8E8E93.toInt()).apply { gravity = Gravity.CENTER })
 
         // ── 아래 스크롤 부분
         scroll = ScrollView(this).apply { isFillViewport = true }
@@ -392,11 +392,12 @@ class PlaybackActivity : Activity() {
         scroll.addView(body)
         root.addView(scroll, LinearLayout.LayoutParams(match(), 0, 1f))
         setContentView(frame)
+        Ui.install(this)
 
         // ── 떠 있는 아래 탭: 실시간 · 녹화영상 · 설정
         nav = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = round(0xF2161F2C.toInt(), 28, 0xFF263345.toInt())
+            background = round(0xF21C1C1E.toInt(), 28, 0xFF38383A.toInt())
             elevation = dp(10).toFloat()
         }
         fun navItem(res: Int, label: String, on: Boolean, onClick: () -> Unit) {
@@ -405,7 +406,7 @@ class PlaybackActivity : Activity() {
                 gravity = Gravity.CENTER
                 setOnClickListener { onClick() }
             }
-            val c = if (on) Color.WHITE else 0xFF7D8A9C.toInt()
+            val c = if (on) Color.WHITE else 0xFF8E8E93.toInt()
             col.addView(ImageView(this).apply { setImageResource(res); imageTintList = ColorStateList.valueOf(c) }, LinearLayout.LayoutParams(dp(20), dp(20)))
             col.addView(text(label, 10f, c, on))
             nav.addView(col, LinearLayout.LayoutParams(0, match(), 1f))
@@ -427,17 +428,17 @@ class PlaybackActivity : Activity() {
         // ── 고르기 모드 아래 줄
         selBar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = round(0xF2161F2C.toInt(), 28, 0xFF263345.toInt())
+            background = round(0xF21C1C1E.toInt(), 28, 0xFF38383A.toInt())
             elevation = dp(10).toFloat()
             setPadding(dp(8), 0, dp(8), 0)
             visibility = View.GONE
         }
         selBar.addView(pill("전체 선택") { selectAllVisible() }, LinearLayout.LayoutParams(wrap(), dp(36)))
-        selCount = text("", 13f, 0xFFD5DCE6.toInt()).apply { gravity = Gravity.CENTER }
+        selCount = text("", 13f, 0xFFE5E5EA.toInt()).apply { gravity = Gravity.CENTER }
         selBar.addView(selCount, LinearLayout.LayoutParams(0, wrap(), 1f))
         selBar.addView(text("지우기", 14f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
-            background = round(0xFFE5484D.toInt(), 18)
+            background = round(0xFFFF453A.toInt(), 18)
             setPadding(dp(16), 0, dp(16), 0)
             setOnClickListener { confirmDelete(clips.filter { it.key in selected }) }
         }, LinearLayout.LayoutParams(wrap(), dp(36)))
@@ -715,7 +716,7 @@ class PlaybackActivity : Activity() {
         val playing = cur?.key == c.key
         val row = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = round(if (playing) 0xFF172540.toInt() else 0xFF151F2C.toInt(), 14, if (playing) ACCENT else LINE)
+            background = round(if (playing) 0xFF0A2540.toInt() else 0xFF1C1C1E.toInt(), 14, if (playing) ACCENT else LINE)
             setPadding(dp(8), dp(8), dp(4), dp(8))
             setOnClickListener {
                 if (selecting) { toggleSel(c); showDay() } else playClip(c, 0)
@@ -727,7 +728,7 @@ class PlaybackActivity : Activity() {
             row.addView(View(this).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    if (on) setColor(ACCENT) else setStroke(dp(2), 0xFF5A687A.toInt())
+                    if (on) setColor(ACCENT) else setStroke(dp(2), 0xFF636366.toInt())
                 }
             }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8); marginStart = dp(2) })
         }
@@ -737,7 +738,7 @@ class PlaybackActivity : Activity() {
         th.addView(iv, FrameLayout.LayoutParams(match(), match()))
         val tagText = when { c.tl -> "타임랩스"; c.motion -> "움직임"; c.manual -> "수동"; else -> "SD" }
         th.addView(text(tagText, 9f, if (c.motion && !c.tl) 0xFF1A1206.toInt() else Color.WHITE, true).apply {
-            background = round(if (c.tl) 0xE68B5CF6.toInt() else if (c.motion) 0xEBFF9F1C.toInt() else if (c.ha) 0xE62EB872.toInt() else 0xE64D7CFF.toInt(), 4)
+            background = round(if (c.tl) 0xE68B5CF6.toInt() else if (c.motion) 0xEBFF9F0A.toInt() else if (c.ha) 0xE630D158.toInt() else 0xE60A84FF.toInt(), 4)
             setPadding(dp(4), 0, dp(4), 0)
         }, FrameLayout.LayoutParams(wrap(), wrap(), Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(3), 0, 0, dp(3)) })
         if (c.start >= 0) th.addView(text(String.format(Locale.US, "%d:%02d", c.dur / 60, c.dur % 60), 9f).apply {
@@ -794,7 +795,7 @@ class PlaybackActivity : Activity() {
         if (days.isEmpty()) return
         val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
         val cal = Calendar.getInstance().apply { time = runCatching { fmt.parse(day)!! }.getOrDefault(Date()); set(Calendar.DAY_OF_MONTH, 1) }
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(8)); setBackgroundColor(0xFF161F2C.toInt()) }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(8)); setBackgroundColor(0xFF1C1C1E.toInt()) }
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val title = text("", 16f, bold = true).apply { gravity = Gravity.CENTER }
         val grid = GridLayout(this).apply { columnCount = 7 }
@@ -804,7 +805,7 @@ class PlaybackActivity : Activity() {
             grid.removeAllViews()
             val cw = (resources.displayMetrics.widthPixels - dp(100)) / 7
             for (w in listOf("일", "월", "화", "수", "목", "금", "토"))
-                grid.addView(text(w, 11f, 0xFF6F7D90.toInt()).apply { gravity = Gravity.CENTER }, GridLayout.LayoutParams().apply { width = cw; height = dp(24) })
+                grid.addView(text(w, 11f, 0xFF8E8E93.toInt()).apply { gravity = Gravity.CENTER }, GridLayout.LayoutParams().apply { width = cw; height = dp(24) })
             val c2 = cal.clone() as Calendar
             val blanks = c2.get(Calendar.DAY_OF_WEEK) - 1
             repeat(blanks) { grid.addView(View(this), GridLayout.LayoutParams().apply { width = cw; height = dp(44) }) }
@@ -816,7 +817,7 @@ class PlaybackActivity : Activity() {
                 val mot = has && clips.any { it.day == key && it.motion }
                 val sel = key == day
                 val cell = FrameLayout(this)
-                cell.addView(text("$dn", 14f, if (sel) Color.WHITE else if (has) 0xFFCFD6E0.toInt() else 0xFF3C4858.toInt(), sel).apply {
+                cell.addView(text("$dn", 14f, if (sel) Color.WHITE else if (has) 0xFFD1D1D6.toInt() else 0xFF3C4858.toInt(), sel).apply {
                     gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(7), 0, 0)
                     if (sel) background = round(ACCENT, 10)
                 }, FrameLayout.LayoutParams(match(), match()).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
@@ -838,7 +839,7 @@ class PlaybackActivity : Activity() {
         box.addView(leg)
         render()
         dlg = AlertDialog.Builder(this).setView(box).create()
-        dlg.window?.setBackgroundDrawable(round(0xFF161F2C.toInt(), 20))
+        dlg.window?.setBackgroundDrawable(round(0xFF1C1C1E.toInt(), 20))
         dlg.show()
     }
 
@@ -1305,15 +1306,15 @@ class PlaybackActivity : Activity() {
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     companion object {
-        private const val BG = 0xFF0E1621.toInt()
-        private const val PANEL = 0xFF121B27.toInt()
-        private const val LINE = 0xFF1F2B3A.toInt()
+        private const val BG = 0xFF000000.toInt()
+        private const val PANEL = 0xFF000000.toInt()
+        private const val LINE = 0xFF38383A.toInt()
         private const val LINE2 = 0xFF2A3748.toInt()
-        private const val ACCENT = 0xFF4D7CFF.toInt()
-        private const val SD_COLOR = 0xFF4D7CFF.toInt()
-        private const val HA_COLOR = 0xFF2EB872.toInt()
-        private const val ORANGE = 0xFFFF9F1C.toInt()
-        private const val CYAN = 0xFF22D3EE.toInt()
-        private const val SUB = 0xFF8A97A8.toInt()
+        private const val ACCENT = 0xFF0A84FF.toInt()
+        private const val SD_COLOR = 0xFF0A84FF.toInt()
+        private const val HA_COLOR = 0xFF30D158.toInt()
+        private const val ORANGE = 0xFFFF9F0A.toInt()
+        private const val CYAN = 0xFF64D2FF.toInt()
+        private const val SUB = 0xFF8E8E93.toInt()
     }
 }

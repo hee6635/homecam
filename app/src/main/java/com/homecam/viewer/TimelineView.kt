@@ -49,19 +49,19 @@ class TimelineView(ctx: Context) : View(ctx) {
     private var downTime = 0.0
 
     private val pBand = Paint().apply { color = 0xFF141E2B.toInt() }
-    private val pBandLine = Paint().apply { color = 0xFF1F2B3A.toInt(); strokeWidth = d }
-    private val pSdFill = Paint().apply { color = 0x334D7CFF }
-    private val pHaFill = Paint().apply { color = 0x382EB872 }
-    private val pSdEdge = Paint().apply { color = 0xFF4D7CFF.toInt() }
-    private val pHaEdge = Paint().apply { color = 0xFF2EB872.toInt() }
-    private val pMotion = Paint().apply { color = 0xFFFF9F1C.toInt() }
+    private val pBandLine = Paint().apply { color = 0xFF38383A.toInt(); strokeWidth = d }
+    private val pSdFill = Paint().apply { color = 0x330A84FF }
+    private val pHaFill = Paint().apply { color = 0x3830D158 }
+    private val pSdEdge = Paint().apply { color = 0xFF0A84FF.toInt() }
+    private val pHaEdge = Paint().apply { color = 0xFF30D158.toInt() }
+    private val pMotion = Paint().apply { color = 0xFFFF9F0A.toInt() }
     private val pTick = Paint().apply { color = 0xFF2C3949.toInt(); strokeWidth = d }
     private val pMajor = Paint().apply { color = 0xFF4A586B.toInt(); strokeWidth = d }
     private val pText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF8A97A8.toInt(); textSize = 11 * resources.displayMetrics.scaledDensity; textAlign = Paint.Align.CENTER
+        color = 0xFF8E8E93.toInt(); textSize = 11 * resources.displayMetrics.scaledDensity; textAlign = Paint.Align.CENTER
     }
-    private val pNow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF22D3EE.toInt(); strokeWidth = 2 * d }
-    private val pGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x5522D3EE; strokeWidth = 6 * d }
+    private val pNow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF64D2FF.toInt(); strokeWidth = 2 * d }
+    private val pGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x5564D2FF; strokeWidth = 6 * d }
     private val rect = RectF()
     private val knob = Path()
 

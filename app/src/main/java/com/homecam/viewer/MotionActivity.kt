@@ -100,14 +100,14 @@ class MotionActivity : Activity() {
     private fun switch(on: Boolean) = Switch(this).apply {
         isChecked = on
         thumbTintList = ColorStateList.valueOf(Color.WHITE)
-        trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ACCENT, 0xFF2C3A4C.toInt()))
+        trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ACCENT, 0xFF3A3A3C.toInt()))
     }
 
     /** 여러 개 중 하나 고르기 (값 목록) */
     private fun seg(key: String, options: List<Pair<String, Int>>, cur: Int, onPick: (Int) -> Unit): View {
         val box = LinearLayout(this).apply { background = round(0xFF0F1722.toInt(), 10); setPadding(dp(3), dp(3), dp(3), dp(3)) }
         val views = options.map { (name, v) ->
-            text(name, 13f, 0xFF9FB0C6.toInt()).apply {
+            text(name, 13f, 0xFFAEAEB2.toInt()).apply {
                 gravity = Gravity.CENTER
                 setPadding(dp(10), dp(6), dp(10), dp(6))
                 setOnClickListener { segs[key]?.invoke(v); onPick(v) }
@@ -118,7 +118,7 @@ class MotionActivity : Activity() {
             views.forEachIndexed { i, tv ->
                 val sel = options[i].second == v
                 tv.background = if (sel) round(ACCENT, 8) else null
-                tv.setTextColor(if (sel) Color.WHITE else 0xFF9FB0C6.toInt())
+                tv.setTextColor(if (sel) Color.WHITE else 0xFFAEAEB2.toInt())
                 tv.typeface = if (sel) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             }
         }
@@ -204,6 +204,7 @@ class MotionActivity : Activity() {
 
         root.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
+        Ui.install(this)
     }
 
     private fun load() {
@@ -336,9 +337,9 @@ class MotionActivity : Activity() {
             set(v) { field = v; invalidate() }
         private val d = ctx.resources.displayMetrics.density
         private val pLow = Paint().apply { color = 0xFF2A3A50.toInt() }
-        private val pHi = Paint().apply { color = 0xFFFF9F1C.toInt() }
+        private val pHi = Paint().apply { color = 0xFFFF9F0A.toInt() }
         private val pThr = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF22D3EE.toInt(); strokeWidth = d; style = Paint.Style.STROKE
+            color = 0xFF64D2FF.toInt(); strokeWidth = d; style = Paint.Style.STROKE
             pathEffect = DashPathEffect(floatArrayOf(4 * d, 3 * d), 0f)
         }
         override fun onDraw(c: Canvas) {
@@ -359,10 +360,10 @@ class MotionActivity : Activity() {
     }
 
     companion object {
-        private const val BG = 0xFF0E1621.toInt()
-        private const val PANEL = 0xFF151F2C.toInt()
-        private const val LINE = 0xFF1F2B3A.toInt()
-        private const val ACCENT = 0xFF4D7CFF.toInt()
-        private const val SUB = 0xFF8A97A8.toInt()
+        private const val BG = 0xFF000000.toInt()
+        private const val PANEL = 0xFF1C1C1E.toInt()
+        private const val LINE = 0xFF38383A.toInt()
+        private const val ACCENT = 0xFF0A84FF.toInt()
+        private const val SUB = 0xFF8E8E93.toInt()
     }
 }

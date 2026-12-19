@@ -81,7 +81,7 @@ class AssistActivity : Activity() {
     }
     private fun group(parent: LinearLayout) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = round(PANEL, 14, LINE)
+        background = round(PANEL, 14)
         setPadding(dp(14), dp(10), dp(14), dp(10))
         parent.addView(this, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(12)
@@ -100,7 +100,7 @@ class AssistActivity : Activity() {
             setOnClickListener { finish() }
         }, LinearLayout.LayoutParams(dp(44), dp(44)))
         val tc = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        tc.addView(text("AI 비서", 18f, bold = true))
+        tc.addView(text("AI 비서", 22f, bold = true))
         tc.addView(text("'홈캠' 하고 부르면 대답하는 음성 비서", 12f, SUB))
         top.addView(tc)
         root.addView(top)
@@ -119,7 +119,7 @@ class AssistActivity : Activity() {
         tr.addView(tcol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         swTest = Switch(this).apply {
             thumbTintList = ColorStateList.valueOf(Color.WHITE)
-            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ACCENT, 0xFF2C3A4C.toInt()))
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ACCENT, 0xFF3A3A3C.toInt()))
             setOnCheckedChangeListener { _, on -> if (!ignoreSwitch) load(if (on) "test=1" else "test=0") }
         }
         tr.addView(swTest)
@@ -133,7 +133,7 @@ class AssistActivity : Activity() {
         rr.addView(rcol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         swRec = Switch(this).apply {
             thumbTintList = ColorStateList.valueOf(Color.WHITE)
-            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(0xFFE5484D.toInt(), 0xFF2C3A4C.toInt()))
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(0xFFFF453A.toInt(), 0xFF3A3A3C.toInt()))
             setOnCheckedChangeListener { _, on -> if (!ignoreSwitch) load(if (on) "rec=1" else "rec=0") }
         }
         rr.addView(swRec)
@@ -153,7 +153,7 @@ class AssistActivity : Activity() {
         // ── 떠 있는 아래 탭: 실시간 · 녹화영상 · AI 비서 · 설정 (녹화영상 화면과 같은 모양)
         val nav = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = round(0xF2161F2C.toInt(), 28, 0xFF263345.toInt())
+            background = round(0xF21C1C1E.toInt(), 28, 0xFF38383A.toInt())
             elevation = dp(10).toFloat()
         }
         fun navItem(res: Int, label: String, on: Boolean, onClick: () -> Unit) {
@@ -162,7 +162,7 @@ class AssistActivity : Activity() {
                 gravity = Gravity.CENTER
                 setOnClickListener { onClick() }
             }
-            val c = if (on) Color.WHITE else 0xFF7D8A9C.toInt()
+            val c = if (on) Color.WHITE else 0xFF8E8E93.toInt()
             col.addView(android.widget.ImageView(this).apply { setImageResource(res); imageTintList = ColorStateList.valueOf(c) }, LinearLayout.LayoutParams(dp(20), dp(20)))
             col.addView(text(label, 10f, c, on))
             nav.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
@@ -181,6 +181,7 @@ class AssistActivity : Activity() {
         }
         frame.addView(nav, android.widget.FrameLayout.LayoutParams(dp(300), dp(56), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(16) })
         setContentView(frame)
+        Ui.install(this)
     }
 
     // ── 대화 기록: 카메라가 날짜와 함께 저장한 것(assist_hist.log)을 폰에도 전부 모아 둠 (카메라 쪽은 오래되면 지워짐)
@@ -353,7 +354,7 @@ class AssistActivity : Activity() {
                     k.state == "cancel" -> "✕ ${title(k)} 취소"
                     else -> "🔔 ${title(k)} 울림"
                 }
-                timers.addView(text("$at   $s", 13f, 0xFFCFD6E0.toInt()).apply { setPadding(0, dp(3), 0, dp(3)) })
+                timers.addView(text("$at   $s", 13f, 0xFFD1D1D6.toInt()).apply { setPadding(0, dp(3), 0, dp(3)) })
             }
         }
 
@@ -415,10 +416,10 @@ class AssistActivity : Activity() {
     }
 
     companion object {
-        private const val BG = 0xFF0E1621.toInt()
-        private const val PANEL = 0xFF151F2C.toInt()
-        private const val LINE = 0xFF1F2B3A.toInt()
-        private const val ACCENT = 0xFF4D7CFF.toInt()
-        private const val SUB = 0xFF8A97A8.toInt()
+        private const val BG = 0xFF000000.toInt()
+        private const val PANEL = 0xFF1C1C1E.toInt()
+        private const val LINE = 0xFF38383A.toInt()
+        private const val ACCENT = 0xFF0A84FF.toInt()
+        private const val SUB = 0xFF8E8E93.toInt()
     }
 }

@@ -117,7 +117,8 @@ class MainActivity : Activity() {
         sizeIcons(findViewById(R.id.title), 21)
         listOf(R.id.actTalk, R.id.actShot, R.id.actRec, R.id.actSay, R.id.actLight, R.id.actPreset)
             .forEach { sizeIcons(findViewById(it), 20) }
-        listOf(R.id.navLive, R.id.navPlayback, R.id.navAssist, R.id.navSettings).forEach { sizeIcons(findViewById(it), 24) }
+        floatNav()
+        Ui.install(this)
 
         // 방향 조종: 큰 조이스틱, 전체화면 작은 조이스틱, 영상 끌기
         findViewById<JoystickView>(R.id.joystick).onDirection = ::ptzHold
@@ -197,9 +198,9 @@ class MainActivity : Activity() {
             ins
         }
         @Suppress("DEPRECATION")
-        window.statusBarColor = 0xFF0E1621.toInt()
+        window.statusBarColor = 0xFF000000.toInt()
         @Suppress("DEPRECATION")
-        window.navigationBarColor = 0xFF121A25.toInt()
+        window.navigationBarColor = 0xFF000000.toInt()
 
         updateStreamLabel()
         updateRecLabel()
@@ -356,6 +357,34 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 아래 탭을 다른 화면들과 같은 떠 있는 둥근 판으로 (반투명, 지금 화면만 흰색) */
+    private fun floatNav() {
+        val nav = findViewById<LinearLayout>(R.id.navBar)
+        nav.background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(Ui.NAV_BG); cornerRadius = 28 * dp; setStroke(dp.toInt().coerceAtLeast(1), Ui.LINE)
+        }
+        nav.elevation = 10 * dp
+        (nav.layoutParams as LinearLayout.LayoutParams).apply {
+            width = (300 * dp).toInt(); height = (56 * dp).toInt()
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+            setMargins(0, (4 * dp).toInt(), 0, (16 * dp).toInt())
+            nav.layoutParams = this
+        }
+        for (id in listOf(R.id.navLive, R.id.navPlayback, R.id.navAssist, R.id.navSettings)) {
+            val tv = findViewById<TextView>(id)
+            val on = id == R.id.navLive
+            val c = if (on) android.graphics.Color.WHITE else 0xFF8E8E93.toInt()
+            tv.setTextColor(c)
+            tv.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(c)
+            tv.textSize = 10f
+            tv.typeface = if (on) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+            tv.setPadding(0, (8 * dp).toInt(), 0, (6 * dp).toInt())
+            tv.compoundDrawablePadding = (2 * dp).toInt()
+            tv.background = null
+            sizeIcons(tv, 20)
+        }
+    }
+
     /** 벡터 아이콘을 글자 옆에 맞는 크기로 */
     private fun sizeIcons(tv: TextView, sizeDp: Int) {
         val px = (sizeDp * dp).toInt()
@@ -369,7 +398,7 @@ class MainActivity : Activity() {
         val s = android.text.SpannableString("$name\n준비 중")
         val start = name.length + 1
         s.setSpan(android.text.style.RelativeSizeSpan(0.78f), start, s.length, 0)
-        s.setSpan(android.text.style.ForegroundColorSpan(0xFF7F8C9D.toInt()), start, s.length, 0)
+        s.setSpan(android.text.style.ForegroundColorSpan(0xFF8E8E93.toInt()), start, s.length, 0)
         tv.text = s
         tv.alpha = 0.6f
         tv.setOnClickListener { toast("$name: 준비 중 · $why") }
@@ -386,7 +415,7 @@ class MainActivity : Activity() {
         }
         val text = (if (playing) "● " else "○ ") + conn + if (recording) "  ·  ⏺ 녹화 중" else ""
         val s = android.text.SpannableString(text)
-        s.setSpan(android.text.style.ForegroundColorSpan(if (playing) 0xFFFF3B30.toInt() else 0xFF7F8C9D.toInt()), 0, 1, 0)
+        s.setSpan(android.text.style.ForegroundColorSpan(if (playing) 0xFFFF453A.toInt() else 0xFF8E8E93.toInt()), 0, 1, 0)
         if (recording) {
             val i = text.indexOf('⏺')
             s.setSpan(android.text.style.ForegroundColorSpan(0xFFFF6B60.toInt()), i, text.length, 0)
@@ -604,7 +633,7 @@ class MainActivity : Activity() {
             maxLines = 4
             box.addView(this)
         }
-        val status = TextView(this).apply { setTextColor(0xFF8A97A8.toInt()); setPadding(0, pad / 4, 0, pad / 4); box.addView(this) }
+        val status = TextView(this).apply { setTextColor(0xFF8E8E93.toInt()); setPadding(0, pad / 4, 0, pad / 4); box.addView(this) }
         // 카메라 스피커 음량 (0~10, 6 = 원래 샤오미 값). 카메라에 저장되어 대화·방송 모두에 적용
         val volLabel = TextView(this).apply { setPadding(0, pad / 2, 0, 0); box.addView(this) }
         fun showVol(v: Int) {
@@ -766,13 +795,13 @@ class MainActivity : Activity() {
         }
         tv.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
             when {
-                speaking -> 0xFFFF4D4D.toInt()
-                on -> 0xFF2ECC71.toInt()
-                else -> 0xFF7F8C9D.toInt()
+                speaking -> 0xFFFF453A.toInt()
+                on -> 0xFF30D158.toInt()
+                else -> 0xFF8E8E93.toInt()
             })
         tv.alpha = 1f
         findViewById<ImageButton>(R.id.landTalk).imageTintList = android.content.res.ColorStateList.valueOf(
-            when { speaking -> 0xFFFF4D4D.toInt(); on -> 0xFF2ECC71.toInt(); else -> 0xFFFFFFFF.toInt() })
+            when { speaking -> 0xFFFF453A.toInt(); on -> 0xFF30D158.toInt(); else -> 0xFFFFFFFF.toInt() })
     }
     @Deprecated("Deprecated in Java")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -799,9 +828,9 @@ class MainActivity : Activity() {
         }
         tv.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
             when {
-                led == "blue" -> 0xFF4DA3FF.toInt()
+                led == "blue" -> 0xFF0A84FF.toInt()
                 on -> 0xFFFF9F2E.toInt()
-                else -> 0xFF7F8C9D.toInt()
+                else -> 0xFF8E8E93.toInt()
             })
         tv.alpha = if (led == null) 0.6f else 1f
     }
@@ -878,7 +907,7 @@ class MainActivity : Activity() {
         btnRec.setBackgroundResource(if (recording) R.drawable.btn_overlay_on else R.drawable.btn_overlay)
         btnRec.text = if (recording) "녹화 중" else "녹화"
         findViewById<ImageButton>(R.id.landRec).imageTintList = android.content.res.ColorStateList.valueOf(
-            if (recording) 0xFFFF4D4D.toInt() else 0xFFFFFFFF.toInt())
+            if (recording) 0xFFFF453A.toInt() else 0xFFFFFFFF.toInt())
         actRec.text = when {
             mode == "sd" && recording -> "SD 녹화 중"
             mode == "sd" -> "SD 녹화"
@@ -886,7 +915,7 @@ class MainActivity : Activity() {
             else -> "수동 녹화"
         }
         actRec.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(
-            if (recording) 0xFFFF3B30.toInt() else 0xFFE6ECF3.toInt())
+            if (recording) 0xFFFF453A.toInt() else 0xFFF2F2F7.toInt())
         updateStatusLine()
         if (recording && recBlink == null) {
             recBlink = android.animation.ObjectAnimator.ofFloat(actRec, "alpha", 1f, 0.45f).apply {
@@ -1188,7 +1217,7 @@ class MainActivity : Activity() {
     private fun showHaDevice() {
         val pad = (16 * resources.displayMetrics.density).toInt()
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
-        val gray = 0xFF8A97A8.toInt()
+        val gray = 0xFF8E8E93.toInt()
         box.addView(TextView(this).apply {
             text = "연결하면 홈어시스턴트에 '홈캠' 기기가 생겨요. 움직임 감지, 움직임 녹화·알림, 민감도, 잠자기, LED, " +
                 "위치(프리셋), 방향 버튼을 홈어시스턴트 화면과 자동화에서 쓸 수 있어요.\n\n" +
@@ -1304,7 +1333,7 @@ class MainActivity : Activity() {
 
         // 밖에서 보기: 앱 안 Tailscale (폰마다 처음 한 번 로그인)
         box.addView(TextView(this).apply { text = "밖에서 보기 (Tailscale)"; setPadding(0, pad, 0, 0) })
-        val tsInfo = TextView(this).apply { setTextColor(0xFF8A97A8.toInt()); box.addView(this) }
+        val tsInfo = TextView(this).apply { setTextColor(0xFF8E8E93.toInt()); box.addView(this) }
         val tsButton = android.widget.Button(this).apply { box.addView(this) }
         fun showTs() {
             val st = Remote.state()
@@ -1379,7 +1408,7 @@ class MainActivity : Activity() {
         // 화면을 안 볼 때: 몇 분 뒤 · 어느 프리셋으로 · 녹화 멈출지 (목록은 카메라에서 불러와 채움)
         box.addView(TextView(this).apply { text = "화면을 안 볼 때 (홈어시스턴트는 '보는 중'으로 안 침)"; setPadding(0, pad, 0, 0) })
         val idleDelay = field("몇 분 동안 아무도 안 보면 (분)", "3", true)
-        box.addView(TextView(this).apply { text = "이동할 위치"; setTextColor(0xFF8A97A8.toInt()) })
+        box.addView(TextView(this).apply { text = "이동할 위치"; setTextColor(0xFF8E8E93.toInt()) })
         val idleGroup = RadioGroup(this)
         box.addView(idleGroup)
         var idleIds = listOf<String>()
@@ -1387,7 +1416,7 @@ class MainActivity : Activity() {
         val idleStop = CheckBox(this).apply { text = "녹화도 멈추기 (앱을 열면 다시 시작)"; isEnabled = false; box.addView(this) }
         box.addView(TextView(this).apply {
             text = "기본 위치가 아닌 곳에 있을 때 앱을 열면 영상 아래에 '기본 위치로 이동' 버튼이 떠요. 위치는 '프리셋 위치' 버튼에서 만들고 이름을 바꿔요"
-            setTextColor(0xFF8A97A8.toInt())
+            setTextColor(0xFF8E8E93.toInt())
         })
         val ledModes = listOf("off" to "끔", "orange" to "주황", "blue" to "파랑")
         val ledButtons = radios("카메라 LED", ledModes)
@@ -1500,7 +1529,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
         }
-        fun note(t: String) = TextView(this).apply { text = t; setTextColor(0xFF8A97A8.toInt()); box.addView(this) }
+        fun note(t: String) = TextView(this).apply { text = t; setTextColor(0xFF8E8E93.toInt()); box.addView(this) }
         fun title(t: String) = TextView(this).apply { text = t; setPadding(0, pad, 0, 0); box.addView(this) }
         val status = note("카메라에서 불러오는 중…")
 
@@ -1620,7 +1649,7 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
             box.addView(this)
         }
-        val info = TextView(this).apply { setTextColor(0xFF8A97A8.toInt()); box.addView(this) }
+        val info = TextView(this).apply { setTextColor(0xFF8E8E93.toInt()); box.addView(this) }
         val dlg = AlertDialog.Builder(this)
             .setTitle("밖에서 보기 · Tailscale 로그인")
             .setView(box)

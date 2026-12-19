@@ -4,7 +4,7 @@
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0E1621"
+    android:background="#000000"
     android:orientation="vertical">
 
     <!-- 제목 줄 -->
@@ -21,10 +21,10 @@
             android:layout_marginStart="18dp"
             android:drawableStart="@drawable/ic_home"
             android:drawablePadding="10dp"
-            android:drawableTint="#F2F5F9"
+            android:drawableTint="#FFFFFF"
             android:gravity="center_vertical"
             android:text="홈캠"
-            android:textColor="#F2F5F9"
+            android:textColor="#FFFFFF"
             android:textSize="18sp"
             android:textStyle="bold" />
 
@@ -41,7 +41,7 @@
         android:id="@+id/headerLine"
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:background="#1C2735" />
+        android:background="#38383A" />
 
     <!-- 상태 줄 -->
     <TextView
@@ -52,7 +52,7 @@
         android:gravity="center"
         android:text="연결 중…"
         android:visibility="gone"
-        android:textColor="#AAB6C5"
+        android:textColor="#8E8E93"
         android:textSize="13sp" />
 
     <!-- 영상 -->
@@ -308,7 +308,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="카메라 방향 제어"
-                android:textColor="#AAB6C5"
+                android:textColor="#8E8E93"
                 android:textSize="14sp"
                 android:visibility="gone" />
 
@@ -391,9 +391,9 @@
             android:id="@+id/navLive"
             style="@style/NavItem"
             android:drawableTop="@drawable/ic_videocam"
-            android:drawableTint="#5B9BFF"
+            android:drawableTint="#0A84FF"
             android:text="실시간"
-            android:textColor="#5B9BFF" />
+            android:textColor="#0A84FF" />
 
         <TextView
             android:id="@+id/navPlayback"
