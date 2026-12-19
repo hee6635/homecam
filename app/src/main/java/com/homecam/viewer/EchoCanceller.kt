@@ -75,6 +75,9 @@ class EchoCanceller(rate: Int = 8000) {
     private val hPos = LongArray(hist)
     private var hN = 0L
     private var nextSearch = 4000L * sc
+    private var searches = 0
+    private var moves = 0
+    private var cand = -1
 
     /** idx: 이 덩어리 첫 샘플 때 스피커가 틀던 내 목소리 위치 (-1: 없음). m 을 그 자리에서 고침 */
     fun process(idx: Long, m: ShortArray, n: Int) {
@@ -132,11 +135,8 @@ class EchoCanceller(rate: Int = 8000) {
             for (i in 0 until b) { val v = hMic[((start + k * b + i) % hist).toInt()].toDouble(); s += v * v }
             me[k] = sqrt(s / b); p0[k] = hPos[((start + k * b) % hist).toInt()]
         }
-        var best = -1.0
-        var bestD = delay
-        var d = 800 * sc
         val step = 4 * sc
-        while (d <= 4400 * sc) {
+        fun corrAt(d: Int): Double {
             var sxy = 0.0; var sxx = 0.0; var syy = 0.0; var sx = 0.0; var sy = 0.0
             for (k in 0 until nb) {
                 var s = 0.0
@@ -148,12 +148,27 @@ class EchoCanceller(rate: Int = 8000) {
             val cov = sxy - sx * sy / nb
             val vx = sxx - sx * sx / nb
             val vy = syy - sy * sy / nb
-            val c = if (vx > 0 && vy > 0) cov / sqrt(vx * vy) else 0.0
+            return if (vx > 0 && vy > 0) cov / sqrt(vx * vy) else 0.0
+        }
+        var best = -1.0
+        var bestD = delay
+        var d = 800 * sc
+        while (d <= 4400 * sc) {
+            val c = corrAt(d)
             if (c > best) { best = c; bestD = d }
             d += b
         }
         lastCorr = best
-        if (best > 0.5 && abs(bestD - delay) > 48 * sc) {
+        searches++
+        // 한 번 애매하게(TV 소리 등) 다른 곳이 맞아 보였다고 옮기면 배운 걸 버리게 됨 (실제로 8.9 dB 로 떨어짐):
+        // 처음 찾을 때, 지금 자리보다 확실히 나을 때, 또는 두 번 연달아 같은 곳일 때만 옮김
+        val far = abs(bestD - delay) > 48 * sc
+        if (!far) cand = -1
+        val confirmed = cand >= 0 && abs(bestD - cand) <= 48 * sc
+        if (best > 0.5 && far && !(searches == 1 || confirmed || best - corrAt(delay) > 0.2)) { cand = bestD; return }
+        if (best > 0.5 && far) {
+            cand = -1
+            moves++
             // 같은 실제 지연을 가리키도록 필터를 옮겨 둠 (배운 걸 버리지 않게)
             val delta = bestD - delay
             val nw = FloatArray(taps)
@@ -174,6 +189,6 @@ class EchoCanceller(rate: Int = 8000) {
 
     fun stats(): String {
         val db = if (echoOut > 0) 10 * kotlin.math.log10((echoIn + 1) / (echoOut + 1)) else 0.0
-        return String.format(java.util.Locale.US, "echo cut %.1f dB, delay %d (corr %.2f)", db, delay, lastCorr)
+        return String.format(java.util.Locale.US, "echo cut %.1f dB, delay %d (corr %.2f, moved %d of %d)", db, delay, lastCorr, moves, searches)
     }
 }
