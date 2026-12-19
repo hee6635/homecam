@@ -125,10 +125,19 @@ CLIP = int((PRE_S + POST_S) * RATE / CHUNK)   # chunks in a clip
 ring = collections.deque(maxlen=CLIP + 80)     # ~6 s more than a clip, for a score that stays high
 n = 0                                          # chunks so far
 peak, peak_at, peak_n = 0.0, None, 0
+beat_t, beat_rms, beat_max, beat_n = time.time(), 0.0, 0.0, 0
 for b in frames():
     ring.append(b)
     n += 1
-    score = float(model.predict(np.frombuffer(b, dtype=np.int16))[NAME])
+    a = np.frombuffer(b, dtype=np.int16)
+    score = float(model.predict(a)[NAME])
+    # every 10 min: how loud it was and the best score, so a quiet room is told from a dead stream
+    beat_rms += float(np.sqrt(np.mean(a.astype(np.float32) ** 2)))
+    beat_max = max(beat_max, score)
+    beat_n += 1
+    if time.time() - beat_t >= 600:
+        log(f"10 min: {beat_n * CHUNK / RATE:.0f} s of sound, level {beat_rms / max(beat_n, 1):.0f}, best score {beat_max:.2f}, today {day_count[datetime.date.today().strftime('%Y%m%d')]} clips")
+        beat_t, beat_rms, beat_max, beat_n = time.time(), 0.0, 0.0, 0
     if score >= LOW and score > peak:
         peak, peak_at, peak_n = score, datetime.datetime.now(), n
     # cut once the score is low again and POST_S has passed since the peak (or the ring is nearly full)
