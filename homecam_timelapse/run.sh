@@ -63,7 +63,10 @@ build_day() {
             fi
         done
         mv -f "$OUT/.$day.part" "$OUT/$day.mp4"
-        mv -f "$OUT/.$day.times" "$OUT/$day.times.txt"
+        # HA only serves media files, so the list rides inside a 1-pixel SVG (lines between the comment marks)
+        mkdir -p "$OUT/times"
+        { echo '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><!--'; cat "$OUT/.$day.times"; echo '--></svg>'; } > "$OUT/times/$day.svg"
+        rm -f "$OUT/.$day.times" "$OUT/$day.times.txt"
     else
         rm -f "$OUT/.$day.part"
     fi
@@ -105,7 +108,7 @@ encode_pending() {
     for f in "$OUT"/*.mp4; do
         [ -e "$f" ] || continue
         day=$(basename "$f" .mp4)
-        [[ "$day" =~ ^[0-9]{8}$ ]] && [ "$day" \< "$cut" ] && { rm -f "$f" "$OUT/$day.times.txt"; log "removed $day"; }
+        [[ "$day" =~ ^[0-9]{8}$ ]] && [ "$day" \< "$cut" ] && { rm -f "$f" "$OUT/times/$day.svg"; log "removed $day"; }
     done
     for d in "$HR"/* "$RAW"/*; do
         [ -d "$d" ] || continue
@@ -121,7 +124,7 @@ rm -rf /tmp/enc.lock
 for d in "$HR"/*; do
     [ -d "$d" ] || continue
     day=$(basename "$d")
-    [ -e "$OUT/$day.times.txt" ] || build_day "$day"
+    [ -e "$OUT/times/$day.svg" ] || build_day "$day"
 done
 grab &
 encode_pending "$(date +%Y%m%d/%H)" &
