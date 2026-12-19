@@ -84,6 +84,23 @@ class PlaybackActivity : Activity() {
     private val motionDays = HashMap<String, ByteArray?>()
     private val eventDays = HashMap<String, List<Motion.Event>>()
     private var filter = "all"
+    private val tlTimes = HashMap<String, IntArray>()     // 날짜 → 타임랩스 장면별 실제 시각 (0시부터 초), 30장 = 1초
+
+    /** 타임랩스 재생 위치(ms) ↔ 실제 시각 */
+    private fun tlAt(ts: IntArray, ms: Long) = ts[(ms * 30 / 1000).toInt().coerceIn(0, ts.size - 1)]
+    private fun tlMs(ts: IntArray, t: Double): Long {
+        var i = ts.indexOfFirst { it >= t }
+        if (i < 0) i = ts.size - 1
+        return i * 1000L / 30
+    }
+    /** 타임랩스가 있는 구간 (1분 넘게 비면 끊음) — 타임라인 막대 */
+    private fun tlSegs(ts: IntArray): List<TimelineView.Seg> {
+        val out = ArrayList<TimelineView.Seg>()
+        var a = ts[0]; var b = ts[0]
+        for (t in ts) { if (t - b > 60) { out += TimelineView.Seg(a, b + 10, true); a = t }; b = t }
+        out += TimelineView.Seg(a, b + 10, true)
+        return out
+    }
     private var selecting = false
     private val selected = HashSet<String>()
     private var storageText = ""
@@ -311,7 +328,7 @@ class PlaybackActivity : Activity() {
         panel.addView(date, LinearLayout.LayoutParams(dp(270), dp(38)).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
         controls = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, dp(12)) }
-        btnSpeed = pill("1.0x") { cycleSpeed() }
+        btnSpeed = pill("1.0x") { speedMenu(btnSpeed) }
         controls.addView(btnSpeed, LinearLayout.LayoutParams(wrap(), dp(32)))
         controls.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         controls.addView(pill("◀ 10초", true) { skip(-10_000) }, LinearLayout.LayoutParams(wrap(), dp(34)))
@@ -663,9 +680,14 @@ class PlaybackActivity : Activity() {
         dateText.text = if (day.isEmpty()) "녹화 없음" else "📅  ${dayLong(day)}  ▾"
         dateText.isSingleLine = true
         val list = clips.filter { it.day == day }
-        timeline.segs = list.filter { it.start >= 0 }.map { TimelineView.Seg(it.start, it.end, it.ha) }
         val c = cur
-        if (c != null && c.day == day && !timeline.busy) timeline.setTime(c.start + (player?.time ?: 0) / 1000.0)
+        val ts = if (c != null && c.tl && c.day == day) tlTimes[day] else null
+        // 타임랩스를 보는 중이면 타임라인은 타임랩스가 담긴 구간을 보여 줌
+        timeline.segs = if (ts != null) tlSegs(ts) else list.filter { it.start >= 0 }.map { TimelineView.Seg(it.start, it.end, it.ha) }
+        if (c != null && c.day == day && !timeline.busy) {
+            if (ts != null) timeline.setTime(tlAt(ts, player?.time ?: 0).toDouble())
+            else if (!c.tl) timeline.setTime(c.start + (player?.time ?: 0) / 1000.0)
+        }
 
         // 종류 칩
         chips.removeAllViews()
@@ -927,6 +949,17 @@ class PlaybackActivity : Activity() {
 
     /** 타임라인에서 고른 시각으로: 그 시각 영상이 없으면 다음 영상부터 */
     private fun seekTo(t: Double) {
+        // 타임랩스를 보는 중: 그 시각 장면으로 (베란다를 안 보던 구간이면 다음 장면)
+        val tc = cur
+        val ts = if (tc != null && tc.tl && tc.day == day) tlTimes[day] else null
+        val mp0 = player
+        if (ts != null && mp0 != null) {
+            if (t > ts.last() + 10) toast("이 뒤로는 타임랩스가 없어요")
+            else if (ts.none { kotlin.math.abs(it - t) <= 60 }) toast("베란다를 안 보던 때라 ${clock(ts.first { it >= t })}부터 볼게요")
+            mp0.time = tlMs(ts, t).coerceAtMost(maxOf(0, mp0.length - 200))
+            if (!mp0.isPlaying) mp0.play()
+            return
+        }
         val list = clips.filter { it.day == day && it.start >= 0 }
         val at = list.filter { it.start <= t && t < it.end }.maxByOrNull { it.start }
         if (at != null) {
@@ -967,6 +1000,11 @@ class PlaybackActivity : Activity() {
         stopPlayer()
         cur = c
         abState = 0; showAb()
+        // 타임랩스: 장면별 실제 시각을 받아 두면 타임라인·시각이 같이 움직임
+        if (c.tl) Thread {      // 오늘 것은 매시간 늘어나니 열 때마다 새로 받음
+            val ts = HaMedia.timelapseTimes(prefs, c.haId!!)
+            ui.post { if (ts != null && !isFinishing) { tlTimes[c.day] = ts; if (cur === c) showDay() } }
+        }.start()
         if (c.day != day) { day = c.day; timeline.motion = motionDays[day]; loadMotion(day) }
         showDay()
         if (c.start >= 0) {
@@ -1054,7 +1092,14 @@ class PlaybackActivity : Activity() {
             }
             // 구간 반복
             if (abState == 2 && mp.time >= abB) mp.time = abA
-            if (c.start >= 0 && mp.time >= 0 && !timeline.busy) {
+            if (c.tl) {
+                val ts = tlTimes[c.day]
+                if (ts != null && mp.time >= 0 && !timeline.busy) {
+                    val t = tlAt(ts, mp.time)
+                    if (c.day == day) timeline.setTime(t.toDouble())
+                    bigTime.text = clock(t)
+                }
+            } else if (c.start >= 0 && mp.time >= 0 && !timeline.busy) {
                 val t = c.start + mp.time / 1000.0
                 if (c.day == day) timeline.setTime(t)
                 bigTime.text = clock(t.toInt())
@@ -1078,9 +1123,26 @@ class PlaybackActivity : Activity() {
         if (mp.length > 0) mp.time = (mp.time + ms).coerceIn(0, mp.length - 500)
     }
 
-    private fun cycleSpeed() {
-        rate = when (rate) { 1f -> 2f; 2f -> 4f; 4f -> 8f; else -> 1f }
-        btnSpeed.text = String.format(Locale.US, "%.1fx", rate)
+    /** 재생 속도 고르기. 타임랩스는 실제 시간이 얼마나 빨리 흐르는지도 같이 보여 줌 (기본 1x = 10초가 1/30초 → 300배) */
+    private fun speedMenu(v: View) {
+        val speeds = floatArrayOf(0.25f, 0.5f, 1f, 1.5f, 2f, 4f, 8f, 16f)
+        val tl = cur?.tl == true
+        val m = PopupMenu(this, v)
+        for ((i, s) in speeds.withIndex()) {
+            val x = if (s % 1f == 0f) "${s.toInt()}x" else "${s}x"
+            val label = if (tl) {
+                val realPerSec = 300 * s      // 영상 1초에 지나가는 실제 초
+                x + " · 1초에 " + if (realPerSec >= 3600) String.format(Locale.KOREA, "%.1f시간", realPerSec / 3600) else "${(realPerSec / 60).toInt()}분"
+            } else x
+            m.menu.add(0, i, i, (if (s == rate) "✓ " else "    ") + label)
+        }
+        m.setOnMenuItemClickListener { setSpeed(speeds[it.itemId]); true }
+        m.show()
+    }
+
+    private fun setSpeed(r: Float) {
+        rate = r
+        btnSpeed.text = if (r % 1f == 0f) String.format(Locale.US, "%.1fx", r) else "${r}x"
         setPillOn(btnSpeed, rate != 1f)
         player?.rate = rate
     }

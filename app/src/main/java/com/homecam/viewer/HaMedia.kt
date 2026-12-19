@@ -92,6 +92,21 @@ object HaMedia {
             .mapNotNull { runCatching { it to resolve(s, it.id) }.getOrNull() }
     }
 
+    /**
+     * 타임랩스 영상의 장면별 실제 시각 (그날 0시부터 초). 애드온이 times/YYYYMMDD.svg 안에 장면마다 HHMMSS 한 줄씩 씀
+     * (HA 는 미디어 파일만 내주어서 1픽셀 그림 속 주석으로). 30장이 영상 1초. 없거나 못 받으면 null
+     */
+    fun timelapseTimes(prefs: Prefs, videoId: String): IntArray? = runCatching {
+        val id = videoId.replace(Regex("""/(\d{8})\.mp4$"""), "/times/$1.svg")
+        val url = session(prefs) { s -> resolve(s, id) }
+        http.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            if (!r.isSuccessful) return@use null
+            r.body!!.string().lineSequence().map { it.trim() }.filter { it.length == 6 && it.all(Char::isDigit) }
+                .map { it.substring(0, 2).toInt() * 3600 + it.substring(2, 4).toInt() * 60 + it.substring(4, 6).toInt() }
+                .toList().toIntArray().takeIf { it.isNotEmpty() }
+        }
+    }.getOrNull()
+
     private fun browse(s: Session, dir: String = DIR): List<Item> {
         val r = s.call(JSONObject().put("type", "media_source/browse_media").put("media_content_id", dir))
         val ch = r.optJSONArray("children") ?: return emptyList()
