@@ -257,7 +257,7 @@ case "$1" in
     ledapply)
         led_apply ;;
     assist)
-        # voice assistant cues, called by assistd: listen (blue) → think (blue/orange blinking, back
+        # voice assistant cues, called by assistd: listen (orange: unlike the blue idle LED) → think (blue/orange blinking, back
         # to the home position and a nod) → speak (blue) → done (the LED setting again).
         # The LED setting in cam.conf is not changed. /mnt/data/etc/assist_fx.off turns this off.
         [ -f /mnt/data/etc/assist_fx.off ] && exit 0
@@ -268,7 +268,7 @@ case "$1" in
             echo 1 > /sys/class/gpio/gpio36/value; echo "$1" > /sys/class/gpio/gpio78/value
         }
         case "$2" in
-            listen) rm -f $FL; led_rgb 1 ;;
+            listen) rm -f $FL; led_rgb 0 ;;
             speak)  rm -f $FL; usleep 100000; led_rgb 1 ;;
             done)   rm -f $FL; usleep 100000; led_apply; touch /tmp/assist_done ;;   # camidle: idle again in 30 s
             think)

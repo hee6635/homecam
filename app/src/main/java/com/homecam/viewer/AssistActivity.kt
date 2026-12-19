@@ -159,10 +159,40 @@ class AssistActivity : Activity() {
         setContentView(frame)
     }
 
+    // ── 대화 기록: 카메라가 날짜와 함께 저장한 것(assist_hist.log)을 폰에도 전부 모아 둠 (카메라 쪽은 오래되면 지워짐)
+    private val histFile by lazy { java.io.File(filesDir, "assist_hist.txt") }
+    private val hist = ArrayList<String>()          // "YYYYMMDD-HHMMSS message", 오래된 순
+    private var histLoaded = false
+    private var showTalks = 100                      // 화면에 보여 줄 최근 대화 수 (더 보기로 늘림)
+
+    private fun lastTs() = hist.lastOrNull()?.take(15) ?: "0"
+
+    /** 카메라에서 받은 줄 중 처음 보는 것만 더하고 파일에도 덧붙임 */
+    private fun mergeHist(arr: org.json.JSONArray) {
+        val last = lastTs()
+        val sameSecond = hist.takeLastWhile { it.take(15) == last }.toHashSet()
+        val add = ArrayList<String>()
+        for (i in 0 until arr.length()) {
+            val l = arr.optString(i)
+            if (l.length < 16 || l[8] != '-') continue
+            val ts = l.take(15)
+            if (ts < last || (ts == last && l in sameSecond)) continue
+            add.add(l)
+        }
+        if (add.isEmpty()) return
+        hist.addAll(add)
+        runCatching { histFile.appendText(add.joinToString("\n", postfix = "\n")) }
+    }
+
     private fun load(query: String) {
+        if (!histLoaded) {
+            runCatching { if (histFile.exists()) hist.addAll(histFile.readLines().filter { it.length > 16 }) }
+            histLoaded = true
+        }
+        val q = "since=" + lastTs() + if (query.isEmpty()) "" else "&$query"
         Thread {
             val j = runCatching {
-                okhttp3.OkHttpClient().newCall(okhttp3.Request.Builder().url(prefs.assistUrl(query)).build()).execute()
+                okhttp3.OkHttpClient().newCall(okhttp3.Request.Builder().url(prefs.assistUrl(q)).build()).execute()
                     .use { org.json.JSONObject(it.body!!.string()) }
             }.getOrNull()
             ui.post {
@@ -170,16 +200,18 @@ class AssistActivity : Activity() {
                 if (j == null) {
                     status.text = "카메라에 연결할 수 없어요"
                     if (query.isNotEmpty()) Toast.makeText(this, "바꾸지 못했어요", Toast.LENGTH_SHORT).show()
+                    if (hist.isNotEmpty()) showHist(null)     // 폰에 모아 둔 기록은 그대로 보여 줌
                     return@post
                 }
+                j.optJSONArray("hist")?.let { mergeHist(it) }
                 show(j)
             }
         }.start()
     }
 
-    /** 한 번 부른 것 (호출어 → 질문 → 대답) */
-    private class Talk(val time: String) {
-        var heard = ""; var answer = ""; var error = ""; var end = ""; var test = false
+    /** 한 번 부른 것 (호출어 → 질문 → 대답). day = "20261219" */
+    private class Talk(val day: String, val time: String) {
+        var heard = ""; var answer = ""; var error = ""; var end = ""; var test = false; var follow = false
     }
 
     private fun show(j: org.json.JSONObject) {
@@ -200,32 +232,50 @@ class AssistActivity : Activity() {
         }
         recInfo.setTextColor(if (rec) 0xFFFF8A8A.toInt() else SUB)
 
+        // 테스트 띠링은 저장 기록에 없으니 카메라의 최근 기록에서만 셈
         val lines = j.optJSONArray("lines") ?: org.json.JSONArray()
+        var tests = 0
+        for (i in 0 until lines.length()) if (lines.optString(i).drop(9).startsWith("wake word (test)")) tests++
+        showHist(tests)
+    }
+
+    /** 저장된 전체 기록으로 대화·타이머 목록을 그림. tests = 최근 테스트 띠링 수 (null: 모름) */
+    private fun showHist(tests: Int?) {
         val list = ArrayList<Talk>()
         val tm = ArrayList<Pair<String, String>>()
         var cur: Talk? = null
-        for (i in 0 until lines.length()) {
-            val l = lines.optString(i)
-            if (l.length < 10) continue
-            val t = l.substring(0, 8)
-            val m = l.substring(9)
+        for (l in hist) {
+            if (l.length < 17) continue
+            val day = l.substring(0, 8)
+            val t = l.substring(9, 11) + ":" + l.substring(11, 13) + ":" + l.substring(13, 15)
+            val m = l.substring(16)
             when {
-                m.startsWith("wake word (test)") -> list.add(Talk(t).apply { this.test = true })
-                m.startsWith("wake word:") -> { cur = Talk(t); list.add(cur) }
-                m.startsWith("heard: ") -> cur?.heard = m.removePrefix("heard: ")
+                m.startsWith("wake word: ") -> { cur = Talk(day, t); list.add(cur) }
+                // 대답 뒤 이어서 물은 것: 같은 부름 안의 새 질문
+                m.startsWith("follow-up: speech") -> if (cur != null) { cur = Talk(day, t).apply { follow = true }; list.add(cur) }
+                m.startsWith("heard: ") -> {
+                    if (cur != null && cur.heard.isNotEmpty()) { cur = Talk(day, t).apply { follow = true }; list.add(cur) }
+                    cur?.heard = m.removePrefix("heard: ")
+                }
                 m.startsWith("answer: ") -> cur?.answer = m.removePrefix("answer: ")
                 m.startsWith("error: ") -> cur?.error = m.removePrefix("error: ")
-                m.startsWith("back to wake word") -> { cur?.end = m.substringAfter("(", "").removeSuffix(")"); cur = null }
-                m.startsWith("timer started: ") -> tm.add(t to "⏱ 시작 · " + timerText(m.removePrefix("timer started: ")))
-                m.startsWith("timer finished: ") -> tm.add(t to "🔔 끝남 · " + m.removePrefix("timer finished: ").let { if (it == "-") "타이머" else it })
-                m.startsWith("timer cancelled: ") -> tm.add(t to "✕ 취소 · " + m.removePrefix("timer cancelled: ").ifEmpty { "타이머" })
+                m.startsWith("back to wake word") -> {
+                    val why = m.substringAfter("(", "").removeSuffix(")")
+                    // 이어서 말하지 않고 끝난 '이어 듣기'는 따로 보여 주지 않음
+                    if (cur != null && cur.follow && cur.heard.isEmpty() && cur.error.isEmpty()) list.remove(cur) else cur?.end = why
+                    cur = null
+                }
+                m.startsWith("timer started: ") -> tm.add("${dayText(day)} $t" to "⏱ 시작 · " + timerText(m.removePrefix("timer started: ")))
+                m.startsWith("timer finished: ") -> tm.add("${dayText(day)} $t" to "🔔 끝남 · " + m.removePrefix("timer finished: ").let { if (it == "-") "타이머" else it })
+                m.startsWith("timer cancelled: ") -> tm.add("${dayText(day)} $t" to "✕ 취소 · " + m.removePrefix("timer cancelled: ").ifEmpty { "타이머" })
             }
         }
         val asked = list.count { it.heard.isNotEmpty() }
-        val noQ = list.count { !it.test && it.heard.isEmpty() && it.end.isNotEmpty() }
-        val tests = list.count { it.test }
-        stats.text = "최근 기록: 부름 ${list.size}번 · 질문 ${asked}번 · 질문 없이 끝남 ${noQ}번" +
-            (if (tests > 0) " · 테스트 띠링 ${tests}번" else "") +
+        val noQ = list.count { !it.follow && it.heard.isEmpty() && it.error.isEmpty() && it.end.isNotEmpty() }
+        val first = hist.firstOrNull()?.take(8)
+        stats.text = "저장된 대화: 질문 ${asked}번 · 질문 없이 끝남 ${noQ}번" +
+            (if (first != null) " · ${dayText(first)}부터" else "") +
+            (if (tests != null && tests > 0) " · 최근 테스트 띠링 ${tests}번" else "") +
             "\n질문 없이 끝난 건 잘못 알아들었을 수 있어요"
 
         timers.removeAllViews()
@@ -236,11 +286,15 @@ class AssistActivity : Activity() {
 
         talks.removeAllViews()
         if (list.isEmpty()) talks.addView(text("아직 없어요", 13f, SUB))
-        list.asReversed().take(40).forEachIndexed { i, k ->
-            if (i > 0) talks.addView(View(this).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+        var lastDay = ""
+        list.asReversed().take(showTalks).forEach { k ->
+            if (k.day != lastDay) {
+                lastDay = k.day
+                talks.addView(text(dayText(k.day, true), 13f, 0xFFB8C8FF.toInt(), true).apply { setPadding(0, dp(12), 0, dp(4)) })
+            } else talks.addView(View(this).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
             val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
             box.addView(text(k.time + when {
-                k.test -> "  · 테스트 (띠링만)"
+                k.follow -> "  · 이어서 물음"
                 k.heard.isEmpty() && k.error.isEmpty() && k.end.isNotEmpty() -> "  · 질문 없음 (잘못 알아들었을 수 있음)"
                 k.end.isEmpty() && k.heard.isEmpty() && k.error.isEmpty() -> "  · 듣는 중…"
                 else -> ""
@@ -250,6 +304,26 @@ class AssistActivity : Activity() {
             if (k.error.isNotEmpty()) box.addView(text("⚠ " + errText(k.error), 13f, 0xFFFFB38A.toInt()).apply { setPadding(0, dp(3), 0, 0) })
             talks.addView(box)
         }
+        if (list.size > showTalks) {
+            talks.addView(text("이전 기록 더 보기 (${list.size - showTalks}개 더)", 14f, ACCENT, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(14), 0, dp(10))
+                setOnClickListener { showTalks += 100; showHist(tests) }
+            })
+        }
+    }
+
+    /** "20261219" -> "12월 19일" (long: "12월 19일 (토)", 오늘/어제) */
+    private fun dayText(d: String, long: Boolean = false): String {
+        val c = runCatching {
+            java.util.Calendar.getInstance().apply { clear(); set(d.substring(0, 4).toInt(), d.substring(4, 6).toInt() - 1, d.substring(6, 8).toInt()) }
+        }.getOrNull() ?: return d
+        val md = "${c.get(java.util.Calendar.MONTH) + 1}월 ${c.get(java.util.Calendar.DAY_OF_MONTH)}일"
+        if (!long) return md
+        val wd = "일월화수목금토"[c.get(java.util.Calendar.DAY_OF_WEEK) - 1]
+        val today = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+        val yest = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date(System.currentTimeMillis() - 86_400_000L))
+        return when (d) { today -> "오늘 · "; yest -> "어제 · "; else -> "" } + "$md ($wd)"
     }
 
     /** "안녕 알림 (120 s)" -> "안녕 알림 · 2분" */

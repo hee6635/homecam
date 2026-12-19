@@ -19,4 +19,16 @@ wake=$(sed -n 's/^wake=//p' /mnt/data/etc/assist.conf 2>/dev/null | head -n 1)
 [ -n "$wake" ] || wake=hey_jarvis
 printf '{"running":%s,"test":%s,"rec":%s,"rec_s":%d,"wake":"%s","lines":[' "$run" "$test" "$rec" $((recb / 16000)) "$wake"
 tail -n 300 /tmp/assist.log 2>/dev/null | tr -d '\r' | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/ /g; s/.*/"&"/' | sed '$!s/$/,/'
-printf ']}\n'
+printf ']'
+# ?since=YYYYMMDD-HHMMSS (0 = everything): the saved conversations from then on (same second included,
+# the app drops the ones it has), at most 5000 lines a time
+case "$QUERY_STRING" in
+    *since=*)
+        since=$(echo "$QUERY_STRING" | sed -n 's/.*since=\([0-9-]*\).*/\1/p')
+        [ -n "$since" ] || since=0
+        printf ',"hist":['
+        cat /mnt/data/assist_hist.log.1 /mnt/data/assist_hist.log 2>/dev/null | tr -d '\r' | awk -v s="$since" '$1 >= s' | head -n 5000 |
+            sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/ /g; s/.*/"&"/' | sed '$!s/$/,/'
+        printf ']' ;;
+esac
+printf '}\n'

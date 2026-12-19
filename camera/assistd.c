@@ -35,25 +35,42 @@
 #define PORT 10700
 #define TALK_PORT 8556
 #define LOGF "/tmp/assist.log"
+/* every conversation, kept across restarts (flash): "YYYYMMDD-HHMMSS message", only the lines the
+ * app's history needs. 256 KB then .1 (two files ≈ a few thousand talks). assist.cgi ?since= serves it */
+#define HISTF "/mnt/data/assist_hist.log"
 
 /* ───────────── log ───────────── */
 static void alog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void alog(const char *fmt, ...)
 {
-    struct stat st;
-    if (!stat(LOGF, &st) && st.st_size > 64 * 1024) rename(LOGF, LOGF ".1");
-    FILE *f = fopen(LOGF, "a");
-    if (!f) return;
+    char msg[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
     time_t t = time(NULL);
     struct tm tm;
     localtime_r(&t, &tm);
-    fprintf(f, "%02d:%02d:%02d ", tm.tm_hour, tm.tm_min, tm.tm_sec);
-    va_list ap;
-    va_start(ap, fmt);
-    vfprintf(f, fmt, ap);
-    va_end(ap);
-    fputc('\n', f);
-    fclose(f);
+    struct stat st;
+    if (!stat(LOGF, &st) && st.st_size > 64 * 1024) rename(LOGF, LOGF ".1");
+    FILE *f = fopen(LOGF, "a");
+    if (f) {
+        fprintf(f, "%02d:%02d:%02d %s\n", tm.tm_hour, tm.tm_min, tm.tm_sec, msg);
+        fclose(f);
+    }
+    static const char *keep[] = { "wake word: ", "heard: ", "answer: ", "error: ", "back to wake word",
+                                  "follow-up: speech", "timer started: ", "timer finished: ", "timer cancelled: ", NULL };
+    for (int i = 0; keep[i]; i++) {
+        if (strncmp(msg, keep[i], strlen(keep[i]))) continue;
+        if (!stat(HISTF, &st) && st.st_size > 256 * 1024) rename(HISTF, HISTF ".1");
+        FILE *h = fopen(HISTF, "a");
+        if (h) {
+            fprintf(h, "%04d%02d%02d-%02d%02d%02d %s\n", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                    tm.tm_hour, tm.tm_min, tm.tm_sec, msg);
+            fclose(h);
+        }
+        break;
+    }
 }
 
 static long now_ms(void)
