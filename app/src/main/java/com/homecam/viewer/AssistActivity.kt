@@ -151,7 +151,7 @@ class AssistActivity : Activity() {
             val t = l.substring(0, 8)
             val m = l.substring(9)
             when {
-                m.startsWith("wake word (test)") -> list.add(Talk(t).apply { test = true })
+                m.startsWith("wake word (test)") -> list.add(Talk(t).apply { this.test = true })
                 m.startsWith("wake word:") -> { cur = Talk(t); list.add(cur) }
                 m.startsWith("heard: ") -> cur?.heard = m.removePrefix("heard: ")
                 m.startsWith("answer: ") -> cur?.answer = m.removePrefix("answer: ")
@@ -165,8 +165,8 @@ class AssistActivity : Activity() {
         val asked = list.count { it.heard.isNotEmpty() }
         val noQ = list.count { !it.test && it.heard.isEmpty() && it.end.isNotEmpty() }
         val tests = list.count { it.test }
-        stats.text = "최근 기록: 부름 ${list.size}번 · 질문 $asked번 · 질문 없이 끝남 $noQ번" +
-            (if (tests > 0) " · 테스트 띠링 $tests번" else "") +
+        stats.text = "최근 기록: 부름 ${list.size}번 · 질문 ${asked}번 · 질문 없이 끝남 ${noQ}번" +
+            (if (tests > 0) " · 테스트 띠링 ${tests}번" else "") +
             "\n질문 없이 끝난 건 잘못 알아들었을 수 있어요"
 
         timers.removeAllViews()
