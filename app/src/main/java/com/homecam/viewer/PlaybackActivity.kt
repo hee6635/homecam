@@ -228,6 +228,8 @@ class PlaybackActivity : Activity() {
         tc.addView(text(prefs.camName, 17f, bold = true))
         tc.addView(text("녹화 재생", 12f, SUB))
         topBar.addView(tc, LinearLayout.LayoutParams(0, wrap(), 1f))
+        topBar.addView(pill("타임랩스") { startActivity(Intent(this, TimelapseActivity::class.java)) },
+            LinearLayout.LayoutParams(wrap(), dp(32)).apply { marginEnd = dp(6) })
         btnSelect = pill("선택") { setSelecting(!selecting) }
         topBar.addView(btnSelect, LinearLayout.LayoutParams(wrap(), dp(32)))
         topBar.addView(icon(R.drawable.ic_settings, 44, 0xFFCFD6E0.toInt()) {

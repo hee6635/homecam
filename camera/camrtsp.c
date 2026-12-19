@@ -137,6 +137,8 @@ struct client {
     int udp_port;                /* our local port */
     int wait_idr;
     int ffmpeg;                  /* User-Agent Lavf = Home Assistant (ffmpeg/PyAV) */
+    int tl;                      /* User-Agent HomeCamTL = the HA timelapse add-on: allowed while asleep,
+                                    not a viewer (does not wake the camera or keep it awake) */
     time_t last_seen;
     char session[20];
     char rbuf[RBUF_SIZE];
@@ -566,7 +568,10 @@ static void handle_request(struct client *c, char *req)
     sscanf(req, "%31s %511s", method, url);
     header_value(req, "CSeq", cseq, sizeof cseq);
     c->last_seen = time(NULL);
-    if (header_value(req, "User-Agent", tmp, sizeof tmp) && !strncmp(tmp, "Lavf", 4)) c->ffmpeg = 1;
+    if (header_value(req, "User-Agent", tmp, sizeof tmp)) {
+        if (!strncmp(tmp, "Lavf", 4)) c->ffmpeg = 1;
+        else if (!strncmp(tmp, "HomeCamTL", 9)) c->tl = 1;
+    }
     if (c->ffmpeg && (time(NULL) < g_block_until || g_cam_sleep)) {          /* HA recording was stopped from the app */
         reply(c, cseq, "503 Service Unavailable", NULL, NULL);
         c->closing = 1;
@@ -817,7 +822,7 @@ int main(int argc, char **argv)
                 if (g_clients[i].used && g_clients[i].ffmpeg) { g_clients[i].dead = 1; LOG("rec: stop, dropping ffmpeg client %d", i); }
             for (int i = 0; i < MAX_CLIENTS; i++) {
                 if (!g_clients[i].used || g_clients[i].dead || !g_clients[i].playing) continue;
-                if (g_clients[i].ffmpeg) ha = 1; else viewers++;
+                if (g_clients[i].ffmpeg) ha = 1; else if (!g_clients[i].tl) viewers++;
             }
             g_ha_streaming = ha;
             /* people watching (the app, VLC; not Home Assistant), for camidle.sh */

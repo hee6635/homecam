@@ -82,8 +82,18 @@ object HaMedia {
     /** homecam 폴더의 영상 목록 */
     fun list(prefs: Prefs): List<Item> = session(prefs) { s -> browse(s) }
 
-    private fun browse(s: Session): List<Item> {
-        val r = s.call(JSONObject().put("type", "media_source/browse_media").put("media_content_id", DIR))
+    /** 타임랩스 애드온이 만드는 하루치 영상 (/media/timelapse/YYYYMMDD.mp4) 과 재생 주소 */
+    const val TL_DIR = "media-source://media_source/local/timelapse"
+
+    fun timelapse(prefs: Prefs): List<Pair<Item, String>> = session(prefs) { s ->
+        val items = runCatching { browse(s, TL_DIR) }.getOrElse { if (it is SecurityException) throw it else emptyList() }
+        items.filter { Regex("""\d{8}\.mp4""").matches(it.title) }
+            .sortedByDescending { it.title }
+            .mapNotNull { runCatching { it to resolve(s, it.id) }.getOrNull() }
+    }
+
+    private fun browse(s: Session, dir: String = DIR): List<Item> {
+        val r = s.call(JSONObject().put("type", "media_source/browse_media").put("media_content_id", dir))
         val ch = r.optJSONArray("children") ?: return emptyList()
         return (0 until ch.length()).map { ch.getJSONObject(it) }
             .filter { it.optBoolean("can_play") }

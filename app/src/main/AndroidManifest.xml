@@ -47,6 +47,11 @@
             android:screenOrientation="portrait" />
 
         <activity
+            android:name=".TimelapseActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:exported="false" />
+
+        <activity
             android:name=".AssistActivity"
             android:exported="false"
             android:screenOrientation="portrait" />

@@ -1,0 +1,27 @@
+name: 홈캠 타임랩스
+version: "1.0.0"
+slug: homecam_timelapse
+description: 홈캠이 베란다를 볼 때 몇 초마다 한 장씩 모아 한 시간마다 영상으로 압축해요 (/media/timelapse)
+url: https://github.com/hee6635/homecam
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+map:
+  - media:rw
+options:
+  camera: 192.168.50.37
+  interval: 10
+  keep_days: 7
+  only_veranda: true
+  width: 1280
+  crf: 30
+schema:
+  camera: str
+  interval: int(2,600)
+  keep_days: int(1,365)
+  only_veranda: bool
+  width: int(320,1920)
+  crf: int(18,40)
