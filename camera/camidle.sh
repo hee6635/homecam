@@ -31,6 +31,7 @@ while :; do
     if [ "${vw:-0}" -gt 0 ]; then
         last_seen=$now
         acted=0
+        talked=0
         [ -f /tmp/cam_sleep ] && $CTL resume
         continue
     fi
@@ -39,11 +40,14 @@ while :; do
     if [ -f /tmp/assist_woke ]; then rm -f /tmp/assist_woke; last_seen=$now; acted=0; woke=1; fi
     if [ -f /tmp/assist_done ]; then
         rm -f /tmp/assist_done
-        if [ "$woke" = 1 ]; then woke=0; acted=0; last_seen=$((now - ${idle_delay:-120} + 30)); fi
+        if [ "$woke" = 1 ]; then woke=0; acted=0; last_seen=$((now - ${idle_delay:-120} + 30)); talked=1; fi
     fi
     [ $acted -eq 1 ] && continue
     [ $((now - last_seen)) -lt "${idle_delay:-120}" ] && continue
     acted=1
+    # after a voice talk, assistd plays a short "going to sleep" sound
+    if [ "$talked" = 1 ] && [ "$idle_pos" != none ]; then echo sleep > /tmp/assist_sound; fi
+    talked=0
     # go to the chosen preset (none = stay); idle_stop also pauses recording
     if [ "$idle_stop" = 1 ]; then $CTL sleep "$idle_pos"
     elif [ "$idle_pos" = home ]; then $CTL home

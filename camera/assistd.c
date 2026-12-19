@@ -312,13 +312,16 @@ static volatile int g_tts_active, g_tts_ended;  /* answer audio arriving / all a
 static pthread_mutex_t g_rlock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_rcond = PTHREAD_COND_INITIALIZER;
 
+static pthread_mutex_t g_plock = PTHREAD_MUTEX_INITIALIZER;   /* one writer at a time */
 static void ring_put(const int16_t *s, int n)
 {
+    pthread_mutex_lock(&g_plock);
     for (int i = 0; i < n; i++) {
         while (g_wr - g_rd >= RING) sleep_ms(20);   /* full: HA waits (TCP backpressure) */
         g_ring[g_wr % RING] = s[i];
         g_wr++;
     }
+    pthread_mutex_unlock(&g_plock);
     pthread_mutex_lock(&g_rlock);
     pthread_cond_signal(&g_rcond);
     pthread_mutex_unlock(&g_rlock);
@@ -339,6 +342,24 @@ static void chime(void)
         }
     ring_put(s, n);
 }
+
+/* other cues: notes of {Hz, ms}, each fading out; amp is the loudness (chime: 7000) */
+static void tones(const int (*nt)[2], int cnt, int amp)
+{
+    static int16_t s[16000];
+    int n = 0;
+    for (int k = 0; k < cnt; k++) {
+        int len = 16000 * nt[k][1] / 1000;
+        for (int i = 0; i < len && n < 16000; i++) {
+            double env = (i < 160 ? i / 160.0 : 1.0) * (double)(len - i) / len;
+            s[n++] = (int16_t)(amp * env * sin(2 * M_PI * nt[k][0] * i / 16000.0));
+        }
+    }
+    ring_put(s, n);
+}
+static void cue_think(void) { static const int t[][2] = { { 1568, 220 } }; tones(t, 1, 5000); }                      /* 띵 */
+static void cue_end(void)   { static const int t[][2] = { { 1320, 130 }, { 880, 280 } }; tones(t, 2, 5500); }        /* 띠롱 (down) */
+static void cue_sleep(void) { static const int t[][2] = { { 880, 150 }, { 660, 150 }, { 440, 380 } }; tones(t, 3, 4500); }
 
 static int talk_connect(void)
 {
@@ -362,6 +383,7 @@ static void fx(int state)
 {
     static const char *const arg[] = { "done", "listen", "think", "speak" };
     if (state == g_fx) return;
+    if (state == FX_THINK && g_fx == FX_LISTEN) cue_think();   /* got the question: one ding while it thinks */
     g_fx = state;
     pid_t p = fork();
     if (p == 0) {
@@ -375,7 +397,7 @@ static void fx(int state)
 /* the question is over (answered, failed or timed out): listen for the wake word again */
 static void back_to_wake(const char *why)
 {
-    if (g_mode != M_WAKE) alog("back to wake word (%s)", why);
+    if (g_mode != M_WAKE) { alog("back to wake word (%s)", why); if (strcmp(why, "paused")) cue_end(); }
     g_stream = 0;
     g_mode = M_WAKE;
     fx(FX_IDLE);
@@ -706,6 +728,26 @@ out:
     alog("HA disconnected");
 }
 
+/* sounds asked for by scripts: camidle.sh writes "sleep" to /tmp/assist_sound when it goes to sleep
+ * after a talk */
+static void *cue_thread(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        sleep_ms(300);
+        FILE *f = fopen("/tmp/assist_sound", "r");
+        if (!f) continue;
+        char w[32] = "";
+        if (!fgets(w, sizeof w, f)) w[0] = 0;
+        fclose(f);
+        unlink("/tmp/assist_sound");
+        if (!strncmp(w, "sleep", 5)) { alog("cue: sleep"); cue_sleep(); }
+        else if (!strncmp(w, "end", 3)) cue_end();
+        else if (!strncmp(w, "think", 5)) cue_think();
+    }
+    return NULL;
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -715,7 +757,8 @@ int main(int argc, char **argv)
     read_conf();
     alog("wake word %s via openWakeWord %s:%d", g_wake_name, g_wake_host, g_wake_port);
     g_t0 = now_ms();
-    pthread_t t1, t2, t3;
+    pthread_t t1, t2, t3, t4;
+    pthread_create(&t4, NULL, cue_thread, NULL);
     pthread_create(&t1, NULL, ev_thread, NULL);
     pthread_create(&t2, NULL, spk_thread, NULL);
     pthread_create(&t3, NULL, ww_thread, NULL);
