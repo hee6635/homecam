@@ -315,38 +315,46 @@ class AssistActivity : Activity() {
 
         timers.removeAllViews()
         running.clear()
-        if (tm.isEmpty()) timers.addView(text("아직 없어요 · \"홈캠, 5분 타이머\"처럼 말해 보세요", 13f, SUB))
         val now = System.currentTimeMillis()
-        // 도는 것 먼저, 그다음 최근 순
-        val shownTm = tm.asReversed().sortedBy { if (it.state == "" && it.endMs > now - 60_000) 0 else 1 }.take(10)
-        for ((i, k) in shownTm.withIndex()) {
-            if (i > 0) timers.addView(View(this).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-            val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+        val hm = java.text.SimpleDateFormat("a h:mm", java.util.Locale.KOREA)
+        /** 알아보기 쉬운 이름: "5분 타이머", "10분 타이머", "5시 알림 (2시간 9분)" */
+        fun title(k: Tm): String {
             val len = lenText(k.sec)
-            val live = k.state == "" && k.endMs > now - 60_000
-            val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-            top.addView(text(when {
-                live -> "⏳ ${k.name} · $len"
-                k.state == "done" -> "🔔 ${k.name} · $len"
-                k.state == "cancel" -> "✕ ${k.name} · $len · 취소"
-                else -> "⏱ ${k.name} · $len"
-            }, 15f, if (live) Color.WHITE else 0xFFCFD6E0.toInt(), live), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (live) {
-                val cd = text(remainText(k.endMs - now), 22f, 0xFFFFB347.toInt(), true)
-                top.addView(cd)
-                running += cd to k.endMs
+            return when {
+                k.name == "타이머" -> "$len 타이머"
+                k.name.contains(len) -> k.name
+                else -> "${k.name} ($len)"
             }
-            box.addView(top)
-            // 무슨 알림인지: 맞출 때 한 말
-            if (k.why.isNotEmpty()) box.addView(text("🗣 \"${k.why}\"", 13f, 0xFFB8C8FF.toInt()).apply { setPadding(0, dp(3), 0, 0) })
-            val endClock = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(k.endMs))
-            box.addView(text("${dayText(k.day)} ${k.time} 시작 · " + when {
-                live -> "$endClock 에 울려요"
-                k.state == "done" -> "${k.endTime} 울림"
-                k.state == "cancel" -> "${k.endTime} 취소"
-                else -> "$endClock 끝났을 시간 (기록 없음)"
-            } + if (k.sec == 0L) " · 시각을 정한 알림은 아직 못 해서 바로 울렸어요" else "", 12f, SUB).apply { setPadding(0, dp(3), 0, 0) })
-            timers.addView(box)
+        }
+        // 지금 도는 것: 크게, 남은 시간이 줄어듦
+        val live = tm.filter { it.state == "" && it.endMs > now - 60_000 }.sortedBy { it.endMs }
+        if (live.isEmpty()) timers.addView(text("지금 도는 타이머 없음 · \"홈캠, 5분 타이머\"처럼 말해 보세요", 13f, SUB).apply { setPadding(0, dp(4), 0, dp(4)) })
+        for (k in live) {
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(text("⏳ " + title(k), 16f, Color.WHITE, true))
+            col.addView(text("${hm.format(java.util.Date(k.endMs))}에 울려요", 12f, SUB).apply { setPadding(0, dp(2), 0, 0) })
+            row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val cd = text(remainText(k.endMs - now), 26f, 0xFFFFB347.toInt(), true)
+            row.addView(cd)
+            running += cd to k.endMs
+            timers.addView(row)
+        }
+        // 지난 것: 최근 5개, 한 줄씩 "오후 9:23  🔔 5분 타이머 울림"
+        val past = tm.filter { it !in live }.asReversed().take(5)
+        if (past.isNotEmpty()) {
+            timers.addView(View(this).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply { topMargin = dp(6); bottomMargin = dp(6) })
+            timers.addView(text("지난 타이머", 12f, SUB, true).apply { setPadding(0, 0, 0, dp(2)) })
+            val today = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+            for (k in past) {
+                val at = (if (k.day != today) dayText(k.day) + " " else "") + hm.format(java.util.Date(if (k.state == "cancel") k.startMs else k.endMs))   // 취소는 맞춘 시각
+                val s = when {
+                    k.sec == 0L -> "⚠ ${k.name} — 못 맞췄어요 (바로 울림)"
+                    k.state == "cancel" -> "✕ ${title(k)} 취소"
+                    else -> "🔔 ${title(k)} 울림"
+                }
+                timers.addView(text("$at   $s", 13f, 0xFFCFD6E0.toInt()).apply { setPadding(0, dp(3), 0, dp(3)) })
+            }
         }
 
         talks.removeAllViews()
