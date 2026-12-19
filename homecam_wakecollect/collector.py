@@ -72,7 +72,7 @@ def stt(pcm: bytes):
             "X-Speech-Content": f"format=wav; codec=pcm; sample_rate={RATE}; bit_rate=16; channel=1; language={LANG}",
         })
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=90) as r:
             j = json.loads(r.read().decode())
         return (j.get("text") or "").strip() if j.get("result") == "success" else None
     except urllib.error.HTTPError as e:
