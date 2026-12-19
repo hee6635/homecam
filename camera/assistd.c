@@ -173,6 +173,8 @@ static int g_followups;                         /* follow-ups since the wake wor
 static int16_t g_pre[PRE];
 static long g_pre_w;
 static int g_loud;
+static double floor_sum;                        /* room loudness in the first 0.8 s of the window */
+static int floor_cnt;
 
 static void send_run_pipeline(void)
 {
@@ -244,16 +246,24 @@ static int on_mic(int *user, void *buf)
         memcpy(&cap, (const uint8_t *)buf + 0x10, 4);
         measure_mic_rate(size - 0x20, cap);
         if (g_mode == M_ASK && g_fwait) {
-            /* follow-up window: keep 0.5 s of audio; start the pipeline once it is loud for 150 ms */
+            /* follow-up window: keep 0.5 s of audio. The first 0.8 s only measures the room (TV, the
+             * tail of the answer); then speech is 300 ms clearly louder than that */
             const uint8_t *d = (const uint8_t *)buf + 0x20;
             int n = size - 0x20 > 2048 ? 2048 : size - 0x20;
             double e = 0;
             for (int i = 0; i < n; i++) { int16_t v = alaw_dec(d[i]); g_pre[g_pre_w++ % PRE] = v; e += (double)v * v; }
             double rms = n ? sqrt(e / n) : 0;
-            if (rms > 350) g_loud += n; else g_loud = g_loud > n / 2 ? g_loud - n / 2 : 0;
-            if (g_loud >= g_mic_rate * 15 / 100) {
+            if (now_ms() - g_ask_since < 800) {
+                floor_sum += rms; floor_cnt++;
+                p_shbf_free(buf);
+                return 0;
+            }
+            double base = floor_cnt ? floor_sum / floor_cnt : 0;
+            double thr = base * 2.5 > 500 ? base * 2.5 : 500;
+            if (rms > thr) g_loud += n; else g_loud = g_loud > n / 2 ? g_loud - n / 2 : 0;
+            if (g_loud >= g_mic_rate * 30 / 100) {
                 g_fwait = 0;
-                alog("follow-up: speech");
+                alog("follow-up: speech (room %.0f, limit %.0f)", base, thr);
                 send_run_pipeline();
                 char data[96];
                 snprintf(data, sizeof data, "{\"rate\":%d,\"width\":2,\"channels\":1,\"timestamp\":%ld}", g_mic_rate, now_ms() - g_t0);
@@ -442,7 +452,7 @@ static void *spk_thread(void *arg)
                     if (access("/mnt/data/etc/assist_follow.off", F_OK) == 0 || g_followups >= 4) back_to_wake("answered");
                     else {
                         g_followups++;
-                        g_ans = 0; g_loud = 0; g_pre_w = 0;
+                        g_ans = 0; g_loud = 0; g_pre_w = 0; floor_sum = 0; floor_cnt = 0;
                         g_ask_since = now_ms();
                         fx(FX_LISTEN);
                         g_fwait = 1;
@@ -581,7 +591,7 @@ static void *ww_thread(void *arg)
     for (;;) {
         /* a question that never ends (no answer, no error) gives up after 60 s */
         if (g_mode == M_ASK && now_ms() - g_ask_since > 60000) back_to_wake("timeout");
-        if (g_mode == M_ASK && g_fwait && now_ms() - g_ask_since > 6000) { g_fwait = 0; back_to_wake("no follow-up"); }
+        if (g_mode == M_ASK && g_fwait && now_ms() - g_ask_since > 6800) { g_fwait = 0; back_to_wake("no follow-up"); }
         if (g_mode != M_WAKE || !g_sat) { sleep_ms(200); continue; }
         int fd = ww_connect();
         if (fd < 0) {
