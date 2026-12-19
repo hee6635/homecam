@@ -428,6 +428,15 @@ static void poll_state(int force)
     const char *cur = "None";
     for (int i = 0; i < npre; i++) if (pre[i].h == h && pre[i].v == vv) { cur = pre[i].name; break; }
     pub_state(9, BASE "/preset", cur, force);
+
+    {   /* assistd: a voice timer finished; HA (automation) says it on the camera speaker */
+        char tn[200];
+        if (read_file("/tmp/assist_timer", tn, sizeof tn) >= 0) {
+            unlink("/tmp/assist_timer");
+            char *e = strchr(tn, '\n'); if (e) *e = 0;
+            publish(BASE "/timer_finished", tn[0] ? tn : "타이머", 0);
+        }
+    }
 }
 
 /* ---------- commands ---------- */

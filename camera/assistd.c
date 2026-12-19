@@ -557,6 +557,24 @@ static void *ww_thread(void *arg)
     return NULL;
 }
 
+/* timers HA started on this satellite: id -> name (timer-finished carries only the id) */
+static struct { char id[64], name[128]; } g_tm[8];
+static void timer_put(const char *id, const char *name)
+{
+    int slot = 0;
+    for (int i = 0; i < 8; i++) if (!g_tm[i].id[0] || !strcmp(g_tm[i].id, id)) { slot = i; break; }
+    snprintf(g_tm[slot].id, sizeof g_tm[slot].id, "%s", id);
+    snprintf(g_tm[slot].name, sizeof g_tm[slot].name, "%s", name);
+}
+static const char *timer_take(const char *id)
+{
+    static char out[128];
+    out[0] = 0;
+    for (int i = 0; i < 8; i++)
+        if (g_tm[i].id[0] && !strcmp(g_tm[i].id, id)) { snprintf(out, sizeof out, "%s", g_tm[i].name); g_tm[i].id[0] = 0; }
+    return out;
+}
+
 static const char INFO[] =
     "{\"satellite\":{\"name\":\"홈캠\",\"attribution\":{\"name\":\"homecam\",\"url\":\"https://github.com/hee6635/homecam\"},"
     "\"installed\":true,\"description\":\"홈캠 카메라 음성 비서\",\"version\":\"1.0.0\",\"area\":null,"
@@ -614,6 +632,26 @@ static void serve(int fd)
             alog("error: %s %s", c, t);
             back_to_wake("error");
         }
+        else if (!strcmp(type, "timer-started")) {
+            char id[64], nm[128]; jstr(data, "id", id, sizeof id); jstr(data, "name", nm, sizeof nm);
+            long sec = jint(data, "total_seconds", 0);
+            timer_put(id, nm);
+            alog("timer started: %s (%ld s)", nm[0] ? nm : "-", sec);
+        }
+        else if (!strcmp(type, "timer-cancelled")) {
+            char id[64]; jstr(data, "id", id, sizeof id);
+            alog("timer cancelled: %s", timer_take(id));
+        }
+        else if (!strcmp(type, "timer-finished")) {
+            /* ring here, then let HA say it: hamqtt sends /tmp/assist_timer to HA over MQTT */
+            char id[64]; jstr(data, "id", id, sizeof id);
+            char nm[128]; snprintf(nm, sizeof nm, "%s", timer_take(id));
+            alog("timer finished: %s", nm[0] ? nm : "-");
+            FILE *f = fopen("/tmp/assist_timer.tmp", "w");
+            if (f) { fprintf(f, "%s\n", nm); fclose(f); rename("/tmp/assist_timer.tmp", "/tmp/assist_timer"); }
+            for (int k = 0; k < 3; k++) { chime(); sleep_ms(700); }
+        }
+        else if (!strcmp(type, "timer-updated")) {}
         else if (!strcmp(type, "transcribe") || !strcmp(type, "detect") || !strcmp(type, "voice-started") ||
                  !strcmp(type, "detection") || !strcmp(type, "pong")) {}
         else alog("event %s", type);

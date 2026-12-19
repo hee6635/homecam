@@ -1347,6 +1347,11 @@ class MainActivity : Activity() {
             }
         })
         box.addView(android.widget.Button(this).apply {
+            text = "AI 비서 (대화 기록 · 타이머)  ›"
+            isAllCaps = false
+            setOnClickListener { startActivity(android.content.Intent(this@MainActivity, AssistActivity::class.java)) }
+        })
+        box.addView(android.widget.Button(this).apply {
             text = "홈어시스턴트 기기 연결  ›"
             isAllCaps = false
             setOnClickListener {
