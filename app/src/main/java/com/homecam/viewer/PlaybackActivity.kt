@@ -215,7 +215,7 @@ class PlaybackActivity : Activity() {
     }
 
     private fun setPillOn(v: TextView, on: Boolean) {
-        v.background = if (on) round(ACCENT, 16) else round(PANEL, 16, LINE2)
+        v.background = if (on) round(ACCENT, 16) else round(Ui.PANEL2, 16)
         v.setTextColor(if (on) Color.WHITE else Ui.LABEL)
     }
 
@@ -374,7 +374,7 @@ class PlaybackActivity : Activity() {
         // ── 아래 스크롤 부분
         scroll = ScrollView(this).apply { isFillViewport = true }
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        body.addView(panel)
+        root.addView(panel)   // 날짜·재생 버튼은 영상 바로 아래 고정 (스크롤해도 안 잘림)
         body.addView(timeBox)
         chips = LinearLayout(this).apply { setPadding(dp(14), dp(14), dp(14), dp(4)) }
         body.addView(android.widget.HorizontalScrollView(this).apply {
@@ -497,7 +497,7 @@ class PlaybackActivity : Activity() {
             videoBox.layoutParams = LinearLayout.LayoutParams(match(), w * 9 / 16)
             fsBar.visibility = View.GONE
             moveTo(controls, panel)
-            moveTo(timeBox, body, 1)
+            moveTo(timeBox, body, 0)
             timeBox.setBackgroundColor(PANEL); bigTime.setTextColor(Ui.LABEL)
             showSystemBars()
         }
