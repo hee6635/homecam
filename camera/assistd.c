@@ -164,6 +164,16 @@ static volatile int g_ans;                      /* the answer to this question h
 static char g_wake_host[64] = "192.168.50.243", g_wake_name[64] = "hey_jarvis";
 static int g_wake_port = 10400;
 
+/* follow-up: after an answer, listen up to 6 s more without the wake word. assistd checks the mic
+ * itself (loudness) and asks HA for a new pipeline only once someone speaks, with 0.5 s of the
+ * audio before that, so silence costs nothing. /mnt/data/etc/assist_follow.off turns it off. */
+static volatile int g_fwait;                    /* waiting for speech after an answer */
+static int g_followups;                         /* follow-ups since the wake word */
+#define PRE (16000 / 2)
+static int16_t g_pre[PRE];
+static long g_pre_w;
+static int g_loud;
+
 static void send_run_pipeline(void)
 {
     send_event("run-pipeline",
@@ -233,6 +243,31 @@ static int on_mic(int *user, void *buf)
         uint32_t cap;
         memcpy(&cap, (const uint8_t *)buf + 0x10, 4);
         measure_mic_rate(size - 0x20, cap);
+        if (g_mode == M_ASK && g_fwait) {
+            /* follow-up window: keep 0.5 s of audio; start the pipeline once it is loud for 150 ms */
+            const uint8_t *d = (const uint8_t *)buf + 0x20;
+            int n = size - 0x20 > 2048 ? 2048 : size - 0x20;
+            double e = 0;
+            for (int i = 0; i < n; i++) { int16_t v = alaw_dec(d[i]); g_pre[g_pre_w++ % PRE] = v; e += (double)v * v; }
+            double rms = n ? sqrt(e / n) : 0;
+            if (rms > 350) g_loud += n; else g_loud = g_loud > n / 2 ? g_loud - n / 2 : 0;
+            if (g_loud >= g_mic_rate * 15 / 100) {
+                g_fwait = 0;
+                alog("follow-up: speech");
+                send_run_pipeline();
+                char data[96];
+                snprintf(data, sizeof data, "{\"rate\":%d,\"width\":2,\"channels\":1,\"timestamp\":%ld}", g_mic_rate, now_ms() - g_t0);
+                long have = g_pre_w < PRE ? g_pre_w : PRE;
+                static int16_t chunk[2048];
+                for (long k = g_pre_w - have; k < g_pre_w; ) {
+                    int c = 0;
+                    while (c < 2048 && k < g_pre_w) chunk[c++] = g_pre[k++ % PRE];
+                    send_event("audio-chunk", data, chunk, c * 2);
+                }
+            }
+            p_shbf_free(buf);
+            return 0;
+        }
         int to_ha = g_mode == M_ASK && g_stream && g_fd >= 0, to_ww = g_mode == M_WAKE && g_ww >= 0;
         if (to_ha || to_ww) {
             static int16_t pcm[2048];
@@ -381,7 +416,17 @@ static void *spk_thread(void *arg)
                 g_tts_ended = 0;
                 send_event("played", NULL, NULL, 0);
                 alog("answer played");
-                if (g_mode == M_ASK && g_ans) back_to_wake("answered");   /* not an announcement */
+                if (g_mode == M_ASK && g_ans) {                                 /* not an announcement */
+                    if (access("/mnt/data/etc/assist_follow.off", F_OK) == 0 || g_followups >= 4) back_to_wake("answered");
+                    else {
+                        g_followups++;
+                        g_ans = 0; g_loud = 0; g_pre_w = 0;
+                        g_ask_since = now_ms();
+                        fx(FX_LISTEN);
+                        g_fwait = 1;
+                        alog("answered, listening for a follow-up");
+                    }
+                }
                 break;
             }
             if (!g_tts_active && now_ms() - idle_since > 600) break;       /* chime only */
@@ -482,7 +527,7 @@ static void on_wake(const char *name)
     if (access("/tmp/assist_test", F_OK) == 0) { alog("wake word (test): %s", name); chime(); return; }
     if (!g_sat || g_fd < 0) { alog("wake word %s, but HA is not connected", name); return; }
     alog("wake word: %s", name);
-    g_ans = 0;
+    g_ans = 0; g_fwait = 0; g_followups = 0;
     g_mode = M_ASK;
     g_ask_since = now_ms();
     fx(FX_LISTEN);
@@ -514,6 +559,7 @@ static void *ww_thread(void *arg)
     for (;;) {
         /* a question that never ends (no answer, no error) gives up after 60 s */
         if (g_mode == M_ASK && now_ms() - g_ask_since > 60000) back_to_wake("timeout");
+        if (g_mode == M_ASK && g_fwait && now_ms() - g_ask_since > 6000) { g_fwait = 0; back_to_wake("no follow-up"); }
         if (g_mode != M_WAKE || !g_sat) { sleep_ms(200); continue; }
         int fd = ww_connect();
         if (fd < 0) {
