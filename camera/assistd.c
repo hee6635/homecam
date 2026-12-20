@@ -370,7 +370,10 @@ static void *ev_thread(void *arg)
 }
 
 /* ───────────── speaker: ring buffer → talkd, paced in real time ───────────── */
-#define RING (16000 * 12)                       /* 12 s at 16 kHz */
+/* 90 s at 16 kHz (2.9 MB, only the part used is touched). When it is full, ring_put blocks the
+ * thread that reads HA, so HA's pings go unanswered and HA drops the answer after ~20 s: a news
+ * answer of ~30 s was cut off with 12 s. Hold the whole answer instead. */
+#define RING (16000 * 90)
 static int16_t g_ring[RING];
 static volatile long g_rd, g_wr;                /* sample counters (wr - rd = queued) */
 static volatile int g_tts_active, g_tts_ended;  /* answer audio arriving / all arrived */
