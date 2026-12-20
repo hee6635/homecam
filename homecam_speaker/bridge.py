@@ -52,6 +52,7 @@ def connect():
 
 
 rest = b""
+zero_run = 32001  # start quiet
 while True:
     data = sq.stdout.read(FRAME)
     if not data:
@@ -65,9 +66,19 @@ while True:
     for i in range(len(mono)):
         v = int((st[2 * i] + st[2 * i + 1]) * 0.5 * GAIN)
         mono[i] = 32767 if v > 32767 else -32768 if v < -32768 else v
+    # squeezelite keeps writing digital silence while idle: after 1 s of it send nothing, so the
+    # camera knows no music is playing (it holds the speaker and turns to the veranda while we send)
+    out = mono.tobytes()
+    if out.count(0) == len(out):
+        zero_run += len(out)
+        if zero_run > 32000:
+            time.sleep(len(out) / 32000)  # hold squeezelite to real time while we drop it
+            continue
+    else:
+        zero_run = 0
     connect()
     try:
-        sock.sendall(mono.tobytes())
+        sock.sendall(out)
     except OSError as e:
         log(f"camera connection lost ({e})")
         try:

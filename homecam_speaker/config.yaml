@@ -1,5 +1,5 @@
 name: 홈캠 스피커
-version: "1.0.0"
+version: "1.0.1"
 slug: homecam_speaker
 description: 홈캠 스피커를 Music Assistant 플레이어(Squeezebox)로 등록해요. 음성 비서가 말할 때는 음악이 잠깐 멈춰요.
 url: https://github.com/hee6635/homecam
