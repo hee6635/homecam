@@ -1,0 +1,26 @@
+name: 홈캠 스피커
+version: "1.0.0"
+slug: homecam_speaker
+description: 홈캠 스피커를 Music Assistant 플레이어(Squeezebox)로 등록해요. 음성 비서가 말할 때는 음악이 잠깐 멈춰요.
+url: https://github.com/hee6635/homecam
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+host_network: true
+options:
+  name: 홈캠
+  camera: 192.168.50.37
+  port: 8557
+  server: 127.0.0.1
+  mac: "02:48:43:4d:00:01"
+  gain: 1.0
+schema:
+  name: str
+  camera: str
+  port: port
+  server: str?
+  mac: str
+  gain: float(0.1,4)
