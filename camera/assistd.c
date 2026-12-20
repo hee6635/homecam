@@ -802,6 +802,71 @@ out:
     alog("HA disconnected");
 }
 
+/* ───────────── music: raw PCM16 16 kHz mono on MUSIC_PORT (the HA "홈캠 스피커" add-on) ─────────────
+ * talkd serves one talker at a time, so music goes through our speaker queue too. While the assistant
+ * is busy (a question, an answer or an announcement) the socket is simply not read: TCP backpressure
+ * stops the player, and it carries on from the same spot once we are back to the wake word. */
+#define MUSIC_PORT 8557
+static int assistant_busy(void) { return g_mode != M_WAKE || g_tts_active || g_tts_ended; }
+
+static void *music_thread(void *arg)
+{
+    (void)arg;
+    int ls = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in a = { 0 };
+    a.sin_family = AF_INET;
+    a.sin_port = htons(MUSIC_PORT);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(ls, (struct sockaddr *)&a, sizeof a) || listen(ls, 1)) { alog("music port %d busy", MUSIC_PORT); return NULL; }
+    static int16_t sbuf[641];                       /* 640 samples + room for a split byte */
+    uint8_t *buf = (uint8_t *)sbuf;
+    for (;;) {
+        int fd = accept(ls, NULL, NULL);
+        if (fd < 0) { sleep_ms(200); continue; }
+        int sb = 8192;                                  /* small: pausing must stop the player quickly */
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sb, sizeof sb);
+        alog("music: player connected");
+        int have = 0;
+        long quiet_since = 0, last_data = 0;
+        for (;;) {
+            if (assistant_busy()) { quiet_since = 0; last_data = 0; sleep_ms(50); continue; }
+            /* after an answer let the end cue finish before the music comes back */
+            if (!quiet_since) quiet_since = now_ms();
+            if (now_ms() - quiet_since < 700) { sleep_ms(50); continue; }
+            if (have < 2) {
+                ssize_t r = recv(fd, buf + have, 1280 - have, 0);
+                if (r < 0 && errno == EINTR) continue;
+                if (r <= 0) break;
+                have += (int)r;
+                if (have < 2) continue;
+            }
+            /* keep ~300 ms queued: enough to ride over jitter, little enough to pause at once */
+            while (g_wr - g_rd > 16000 * 3 / 10 && !assistant_busy()) sleep_ms(20);
+            if (assistant_busy()) continue;             /* the wake word came while we waited: keep it for later */
+            int n = have / 2;
+            /* music (re)starts: no need to face the room, look at the veranda (the sleep position,
+             * "park" keeps recording). The wake word turns the camera home; this turns it back. */
+            if (now_ms() - last_data > 5000 && access("/mnt/data/etc/music_park.off", F_OK)) {
+                alog("music: playing, camera to the veranda");
+                pid_t p = fork();
+                if (p == 0) {
+                    setsid();
+                    for (int i = 3; i < 256; i++) close(i);
+                    execl("/bin/sh", "sh", "/mnt/data/bin/camctl.sh", "park", (char *)NULL);
+                    _exit(127);
+                }
+            }
+            last_data = now_ms();
+            ring_put(sbuf, n);
+            if (have & 1) { buf[0] = buf[have - 1]; have = 1; } else have = 0;
+        }
+        alog("music: player gone");
+        close(fd);
+    }
+    return NULL;
+}
+
 /* sounds asked for by scripts: camidle.sh writes "sleep" to /tmp/assist_sound when it goes to sleep
  * after a talk */
 static void *cue_thread(void *arg)
@@ -831,8 +896,9 @@ int main(int argc, char **argv)
     read_conf();
     alog("wake word %s via openWakeWord %s:%d", g_wake_name, g_wake_host, g_wake_port);
     g_t0 = now_ms();
-    pthread_t t1, t2, t3, t4;
+    pthread_t t1, t2, t3, t4, t5;
     pthread_create(&t4, NULL, cue_thread, NULL);
+    pthread_create(&t5, NULL, music_thread, NULL);
     pthread_create(&t1, NULL, ev_thread, NULL);
     pthread_create(&t2, NULL, spk_thread, NULL);
     pthread_create(&t3, NULL, ww_thread, NULL);
