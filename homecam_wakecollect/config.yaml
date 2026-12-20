@@ -1,5 +1,5 @@
 name: 홈캠 호출어 수집기
-version: "1.0.3"
+version: "1.0.4"
 slug: homecam_wakecollect
 description: 홈캠 마이크를 계속 듣고 '홈캠'과 비슷한 소리가 나면 2.5초 조각만 저장해 음성 인식으로 진짜/아님을 나눠요 (/share/wakecollect)
 url: https://github.com/hee6635/homecam
@@ -10,6 +10,10 @@ init: false
 startup: application
 boot: auto
 homeassistant_api: true
+ports:
+  8765/tcp: 8765
+ports_description:
+  8765/tcp: clip export (wakecollect.zip)
 map:
   - share:rw
 options:

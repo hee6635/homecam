@@ -63,7 +63,15 @@ NAME = list(model.models.keys())[0]
 log(f"model {NAME} ({mpath}), candidates from score {LOW}, at most {MAXDAY} a day, stt {STT} {LANG}, HA access {'yes' if TOKEN else 'NO'}")
 
 
+STT_LOCK = threading.Lock()   # one request at a time: a burst of parallel ones made the local Whisper time out
+
+
 def stt(pcm: bytes):
+    with STT_LOCK:
+        return _stt(pcm)
+
+
+def _stt(pcm: bytes):
     """HA speech-to-text on raw 16 kHz 16-bit mono PCM -> text, or None when it failed"""
     req = urllib.request.Request(
         f"http://supervisor/core/api/stt/{STT}", data=pcm, method="POST",
@@ -138,7 +146,48 @@ def resort_unknown():
     log(f"re-sorted old clips: {moved['pos']} homecam, {moved['neg']} other, {len(names) - sum(moved.values())} still unknown")
 
 
-threading.Thread(target=resort_unknown, daemon=True).start()
+def resort_loop():
+    while True:
+        resort_unknown()
+        time.sleep(3600)   # clips that timed out get another try every hour
+
+
+threading.Thread(target=resort_loop, daemon=True).start()
+
+
+def export_server():
+    """GET /wakecollect.zip -> pos/, neg/, unknown/ and log.csv (for retraining on the PC); nothing else"""
+    import http.server
+    import zipfile
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.split("?")[0] != "/wakecollect.zip":
+                self.send_error(404)
+                return
+            b = io.BytesIO()
+            with zipfile.ZipFile(b, "w", zipfile.ZIP_STORED) as z:
+                for d in ("pos", "neg", "unknown"):
+                    for name in sorted(os.listdir(f"{OUT}/{d}")):
+                        if name.endswith(".wav"):
+                            z.write(f"{OUT}/{d}/{name}", f"{d}/{name}")
+                if os.path.exists(f"{OUT}/log.csv"):
+                    z.write(f"{OUT}/log.csv", "log.csv")
+            data = b.getvalue()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            log(f"export: sent {len(data) // 1024} KB to {self.client_address[0]}")
+
+        def log_message(self, *a):
+            pass
+
+    http.server.ThreadingHTTPServer(("0.0.0.0", 8765), H).serve_forever()
+
+
+threading.Thread(target=export_server, daemon=True).start()
 
 
 def frames():
