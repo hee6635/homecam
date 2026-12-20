@@ -1,5 +1,5 @@
 name: 홈캠 뉴스
-version: "1.0.0"
+version: "1.0.1"
 slug: homecam_news
 description: SBS·연합뉴스 RSS 헤드라인을 30분마다 받아 sensor.homecam_news 로 올림 (음성 비서 "오늘 뉴스"용)
 url: https://github.com/hee6635/homecam

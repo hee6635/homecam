@@ -14,6 +14,14 @@ OPTS = json.load(open("/data/options.json", encoding="utf-8"))
 INTERVAL = int(OPTS.get("interval_minutes", 30)) * 60
 PER_SECTION = int(OPTS.get("per_section", 6))
 TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
+if not TOKEN:
+    # under s6-overlay the add-on token is kept here rather than in our environment
+    for p in ("/run/s6/container_environment/SUPERVISOR_TOKEN", "/var/run/s6/container_environment/SUPERVISOR_TOKEN"):
+        try:
+            TOKEN = open(p).read().strip()
+            break
+        except OSError:
+            pass
 os.environ["TZ"] = OPTS.get("timezone", "Asia/Seoul")
 time.tzset()
 
