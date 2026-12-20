@@ -1,0 +1,20 @@
+name: 홈캠 뉴스
+version: "1.0.0"
+slug: homecam_news
+description: SBS·연합뉴스 RSS 헤드라인을 30분마다 받아 sensor.homecam_news 로 올림 (음성 비서 "오늘 뉴스"용)
+url: https://github.com/hee6635/homecam
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+homeassistant_api: true
+options:
+  interval_minutes: 30
+  per_section: 6
+  timezone: Asia/Seoul
+schema:
+  interval_minutes: int(5,720)
+  per_section: int(1,20)
+  timezone: str
