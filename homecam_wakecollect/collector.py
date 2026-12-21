@@ -8,6 +8,13 @@ Every candidate (score >= candidate_threshold) is cut as a 2.5 s clip and sent t
   unknown/  speech-to-text failed or heard nothing
 Only these clips are stored (in /share/wakecollect), never the rest of the sound.
 File name: YYYYMMDD_HHMMSS_<score>.wav; log.csv has time, score, folder, text.
+
+Real wakes (1.1): the camera's assist.cgi?fx=1 is polled; every time the camera actually chimes, the
+5 s before the wake word go to wakes/ and the rest of that talk (until the camera is done, at most
+TALK_MAX_S) to talk/, both checked with speech-to-text. wakes.csv says per wake: was it really 홈캠,
+what the camera heard and answered, or that it gave up. The rest of the sound only lives in memory
+(about 20 s), nothing else is written. talk/ is kept TALK_KEEP_DAYS days. sensor.homecam_wakes has the
+counts of today.
 """
 import collections
 import datetime
@@ -49,8 +56,10 @@ if not TOKEN:
             pass
 HOMECAM = re.compile(r"홈\s*[캠켐컴깸캄갬]|home\s*cam", re.I)
 
-for d in ("pos", "neg", "unknown"):
+for d in ("pos", "neg", "unknown", "wakes", "talk"):
     os.makedirs(f"{OUT}/{d}", exist_ok=True)
+TALK_MAX_S = 90
+TALK_KEEP_DAYS = int(opt.get("talk_keep_days", 14))
 
 
 def log(*a):
@@ -167,12 +176,13 @@ def export_server():
                 return
             b = io.BytesIO()
             with zipfile.ZipFile(b, "w", zipfile.ZIP_STORED) as z:
-                for d in ("pos", "neg", "unknown"):
+                for d in ("pos", "neg", "unknown", "wakes"):
                     for name in sorted(os.listdir(f"{OUT}/{d}")):
                         if name.endswith(".wav"):
                             z.write(f"{OUT}/{d}/{name}", f"{d}/{name}")
-                if os.path.exists(f"{OUT}/log.csv"):
-                    z.write(f"{OUT}/log.csv", "log.csv")
+                for name in ("log.csv", "wakes.csv"):
+                    if os.path.exists(f"{OUT}/{name}"):
+                        z.write(f"{OUT}/{name}", name)
             data = b.getvalue()
             self.send_response(200)
             self.send_header("Content-Type", "application/zip")
@@ -188,6 +198,154 @@ def export_server():
 
 
 threading.Thread(target=export_server, daemon=True).start()
+
+
+# ───────────── real wakes: what made the camera chime, and the talk after it ─────────────
+HIST_S = 20
+hist = collections.deque(maxlen=int(HIST_S * RATE / CHUNK))   # (local time, chunk, score), memory only
+rec_lock = threading.Lock()
+rec = None          # the wake being recorded: dict(at, chunks, stop_at, q0, ...)
+wake_day = collections.Counter()   # "YYYYMMDD homecam|other|unknown|answered|gave_up"
+wake_last = collections.deque(maxlen=10)
+
+
+def cam_fx():
+    with urllib.request.urlopen(f"http://{CAM}:8081/cgi-bin/assist.cgi?fx=1", timeout=4) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def watch_camera():
+    """poll the camera's assistant state; 'listen' with a new time = the camera just chimed"""
+    global rec
+    last_at = None
+    while True:
+        try:
+            j = cam_fx()
+        except Exception:  # noqa: BLE001
+            time.sleep(2)
+            continue
+        off = j["now"] - time.time()             # camera clock - our clock
+        fx, at = j.get("fx"), j.get("at", 0)
+        if last_at is not None and fx == "listen" and at != last_at:   # (the state found at start is not a wake)
+            t_wake = at - off
+            with rec_lock:
+                if rec is None:
+                    pre = [h for h in hist if h[0] >= t_wake - 7]
+                    rec = {"t_wake": t_wake, "stamp": datetime.datetime.fromtimestamp(t_wake),
+                           "chunks": pre, "stop_at": None, "q0": j.get("q", ""), "a0": j.get("a", "")}
+                    log(f"wake: camera chimed at {rec['stamp'].strftime('%H:%M:%S')}, recording")
+        with rec_lock:
+            if rec is not None and rec["stop_at"] is None and (fx == "done" or time.time() - rec["t_wake"] > TALK_MAX_S):
+                rec["q"], rec["a"] = j.get("q", ""), j.get("a", "")
+                rec["stop_at"] = time.time() + 3   # the mic stream lags the camera a little
+        last_at = at
+        time.sleep(0.5)
+
+
+def publish_wakes():
+    day = datetime.date.today().strftime("%Y%m%d")
+    c = {k.split(" ")[1]: v for k, v in wake_day.items() if k.startswith(day)}
+    body = json.dumps({"state": sum(c.get(k, 0) for k in ("homecam", "other", "unknown")),
+                       "attributes": {"friendly_name": "홈캠 호출 (오늘)", "unit_of_measurement": "회",
+                                      "icon": "mdi:account-voice", "real": c.get("homecam", 0),
+                                      "false": c.get("other", 0), "unclear": c.get("unknown", 0),
+                                      "answered": c.get("answered", 0), "gave_up": c.get("gave_up", 0),
+                                      "last": list(wake_last)}}).encode()
+    req = urllib.request.Request("http://supervisor/core/api/states/sensor.homecam_wakes", data=body, method="POST",
+                                 headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=10).read()
+    except Exception as e:  # noqa: BLE001
+        log("sensor update failed:", e)
+
+
+def finish_wake(r):
+    """cut the 5 s before the wake word and the talk after it, check both with speech-to-text"""
+    items = r["chunks"]
+    if not items:
+        return
+    tw = r["t_wake"]
+    # the stream lags the camera: the wake word is the best score from 2 s before to 8 s after the chime
+    near = [(i, s) for i, (t, _, s) in enumerate(items) if tw - 2 <= t <= tw + 8]
+    best_i, best = max(near, key=lambda x: x[1]) if near else (None, 0.0)
+    if best_i is None or best < 0.1:            # model didn't see it: assume a 2 s lag
+        best_i = min(range(len(items)), key=lambda i: abs(items[i][0] - (tw + 2)))
+    hold = int(0.5 * RATE / CHUNK)
+    end = min(len(items), best_i + 1 + hold)
+    wake_pcm = b"".join(b for _, b, _ in items[max(0, end - int(5 * RATE / CHUNK)):end])
+    talk_pcm = b"".join(b for _, b, _ in items[end:])
+    st = r["stamp"].strftime("%Y%m%d_%H%M%S")
+    wname = f"{st}_{int(best * 100):02d}.wav"
+    with open(f"{OUT}/wakes/{wname}", "wb") as f:
+        f.write(wav_bytes(wake_pcm))
+    text = stt(wake_pcm)
+    verdict = "unknown" if not text else ("homecam" if HOMECAM.search(text) else "other")
+    answered = r.get("q") and (r.get("q") != r["q0"] or r.get("a") != r["a0"])
+    tname, ttext = "", ""
+    if len(talk_pcm) > RATE * 2:
+        tname = f"{st}.wav"
+        with open(f"{OUT}/talk/{tname}", "wb") as f:
+            f.write(wav_bytes(talk_pcm))
+        ttext = stt(talk_pcm) or ""
+    q = r.get("q", "") if answered else ""
+    a = r.get("a", "") if answered else ""
+    day = r["stamp"].strftime("%Y%m%d")
+    wake_day[f"{day} {verdict}"] += 1
+    wake_day[f"{day} {'answered' if answered else 'gave_up'}"] += 1
+    clean = lambda s: (s or "").replace('"', "").replace("\n", " ")  # noqa: E731
+    with open(f"{OUT}/wakes.csv", "a", encoding="utf-8") as f:
+        f.write(f"{r['stamp'].isoformat(timespec='seconds')},{best:.2f},{verdict},\"{clean(text)}\","
+                f"{'answered' if answered else 'gave_up'},\"{clean(q)}\",\"{clean(a)}\",{tname},\"{clean(ttext)}\"\n")
+    v = {"homecam": "진짜 홈캠", "other": "잘못 깸", "unknown": "모름"}[verdict]
+    wake_last.appendleft(f"{r['stamp'].strftime('%m-%d %H:%M')} {v} ({clean(text)[:30]})"
+                         + (f" → {clean(q)[:40]}" if q else " → 대답 없이 끝남"))
+    log(f"wake {st}: score {best:.2f}, {verdict} '{text or ''}', {'answered: ' + q if answered else 'camera gave up'}"
+        f"{', talk ' + str(len(talk_pcm) // (RATE * 2)) + ' s: ' + ttext if tname else ''}")
+    publish_wakes()
+
+
+def wake_loop():
+    """started from the audio loop: hands a finished recording to finish_wake"""
+    global rec
+    while True:
+        time.sleep(0.5)
+        with rec_lock:
+            r = rec
+            if r is None or r["stop_at"] is None or time.time() < r["stop_at"]:
+                continue
+            rec = None
+        try:
+            finish_wake(r)
+        except Exception as e:  # noqa: BLE001
+            log("wake: failed", e)
+
+
+def load_wake_counts():
+    """today's counts survive a restart (from wakes.csv)"""
+    try:
+        for line in open(f"{OUT}/wakes.csv", encoding="utf-8"):
+            p = line.split(",")
+            if len(p) > 4:
+                day = p[0][:10].replace("-", "")
+                wake_day[f"{day} {p[2]}"] += 1
+                wake_day[f"{day} {p[4]}"] += 1
+    except OSError:
+        pass
+
+
+def prune_talk():
+    while True:
+        cut = (datetime.date.today() - datetime.timedelta(days=TALK_KEEP_DAYS)).strftime("%Y%m%d")
+        for name in os.listdir(f"{OUT}/talk"):
+            if name[:8] < cut:
+                os.remove(f"{OUT}/talk/{name}")
+        time.sleep(6 * 3600)
+
+
+load_wake_counts()
+publish_wakes()
+for fn in (watch_camera, wake_loop, prune_talk):
+    threading.Thread(target=fn, daemon=True).start()
 
 
 def frames():
@@ -219,6 +377,11 @@ for b in frames():
     n += 1
     a = np.frombuffer(b, dtype=np.int16)
     score = float(model.predict(a)[NAME])
+    now_t = time.time()
+    hist.append((now_t, b, score))
+    with rec_lock:
+        if rec is not None and len(rec["chunks"]) < (TALK_MAX_S + 20) * RATE // CHUNK:
+            rec["chunks"].append((now_t, b, score))
     # every 10 min: how loud it was and the best score, so a quiet room is told from a dead stream
     beat_rms += float(np.sqrt(np.mean(a.astype(np.float32) ** 2)))
     beat_max = max(beat_max, score)
@@ -234,4 +397,5 @@ for b in frames():
         chunks = list(ring)[max(0, end - CLIP):end]
         threading.Thread(target=handle, args=(peak_at, peak, b"".join(chunks)), daemon=True).start()
         peak, peak_at = 0.0, None
-        model.reset()
+        if rec is None:      # (a reset would hide the score of a wake being recorded)
+            model.reset()

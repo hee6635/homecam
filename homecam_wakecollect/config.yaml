@@ -1,7 +1,7 @@
 name: 홈캠 호출어 수집기
-version: "1.0.4"
+version: "1.1.0"
 slug: homecam_wakecollect
-description: 홈캠 마이크를 계속 듣고 '홈캠'과 비슷한 소리가 나면 2.5초 조각만 저장해 음성 인식으로 진짜/아님을 나눠요 (/share/wakecollect)
+description: 홈캠 마이크를 계속 듣고 '홈캠'과 비슷한 소리가 나면 2.5초 조각만 저장해 음성 인식으로 진짜/아님을 나눠요. 홈캠이 실제로 띠링하면 직전 5초와 그 뒤 대화를 저장해 진짜 호출인지 분석해요 (/share/wakecollect)
 url: https://github.com/hee6635/homecam
 arch:
   - amd64
@@ -18,12 +18,13 @@ map:
   - share:rw
 options:
   camera: 192.168.50.37
-  model: home_cam_kids
+  model: home_cam_kids3
   candidate_threshold: 0.2
   max_per_day: 200
   stt: stt.faster_whisper
   language: ko
   timezone: Asia/Seoul
+  talk_keep_days: 14
 schema:
   camera: str
   model: str
@@ -32,3 +33,4 @@ schema:
   stt: str
   language: str
   timezone: str
+  talk_keep_days: int(1,365)?
