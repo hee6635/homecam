@@ -324,6 +324,13 @@ def finish_wake(r):
     publish_wakes()
 
 
+def finish_safely(r):
+    try:
+        finish_wake(r)
+    except Exception as e:  # noqa: BLE001
+        log("wake: failed", e)
+
+
 def wake_loop():
     """started from the audio loop: hands a finished recording to finish_wake"""
     global rec
@@ -334,10 +341,8 @@ def wake_loop():
             if r is None or r["stop_at"] is None or time.time() < r["stop_at"]:
                 continue
             rec = None
-        try:
-            finish_wake(r)
-        except Exception as e:  # noqa: BLE001
-            log("wake: failed", e)
+        # speech-to-text can take minutes: never let it hold up the end of the next recording
+        threading.Thread(target=finish_safely, args=(r,), daemon=True).start()
 
 
 def load_wake_counts():
@@ -399,7 +404,7 @@ for b in frames():
     now_t = time.time()
     hist.append((now_t, b, score))
     with rec_lock:
-        if rec is not None and len(rec["chunks"]) < (TALK_MAX_S + 20) * RATE // CHUNK:
+        if rec is not None and (rec["stop_at"] is None or now_t < rec["stop_at"]) and len(rec["chunks"]) < (TALK_MAX_S + 20) * RATE // CHUNK:
             rec["chunks"].append((now_t, b, score))
     # every 10 min: how loud it was and the best score, so a quiet room is told from a dead stream
     beat_rms += float(np.sqrt(np.mean(a.astype(np.float32) ** 2)))
