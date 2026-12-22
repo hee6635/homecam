@@ -55,7 +55,8 @@ if not TOKEN:
             break
         except OSError:
             pass
-HOMECAM = re.compile(r"홈\s*[캠켐컴깸캄갬]|home\s*cam", re.I)
+# Whisper often writes a (child's) 홈캠 as 음캠, 공캠, 웅캠, 온캠...: those are calls too
+HOMECAM = re.compile(r"홈\s*[캠켐컴깸캄갬]|(?<![가-힣])[음흠험훔옴엄공옹웅온퐁]\s*[캠켐]|home\s*cam", re.I)
 
 for d in ("pos", "neg", "unknown", "wakes", "talk"):
     os.makedirs(f"{OUT}/{d}", exist_ok=True)
@@ -67,7 +68,19 @@ def log(*a):
     print(datetime.datetime.now().strftime("%m-%d %H:%M:%S"), *a, flush=True)
 
 
-mpath = f"/share/openwakeword/{opt['model']}.tflite"
+def camera_model():
+    """the wake model the camera uses right now; the option is only the fallback"""
+    try:
+        with urllib.request.urlopen(f"http://{CAM}:8081/cgi-bin/assist.cgi", timeout=6) as r:
+            m = re.search(r'"wake":"([\w-]+)"', r.read().decode("utf-8", "replace"))
+        if m and os.path.exists(f"/share/openwakeword/{m.group(1)}.tflite"):
+            return m.group(1)
+    except Exception as e:  # noqa: BLE001
+        log("camera model unknown:", e)
+    return opt["model"]
+
+
+mpath = f"/share/openwakeword/{camera_model()}.tflite"
 model = Model(wakeword_models=[mpath], inference_framework="tflite")
 NAME = list(model.models.keys())[0]
 log(f"model {NAME} ({mpath}), candidates from score {LOW}, at most {MAXDAY} a day, stt {STT} {LANG}, HA access {'yes' if TOKEN else 'NO'}")
@@ -292,6 +305,8 @@ def finish_wake(r):
         with open(f"{OUT}/talk/{tname}", "wb") as f:
             f.write(wav_bytes(talk_pcm))
         ttext = stt(talk_pcm) or ""
+    if verdict == "other" and answered:
+        verdict = "unknown"      # somebody did talk to it: the local speech-to-text may have misheard the call
     q = r.get("q", "") if answered else ""
     a = r.get("a", "") if answered else ""
     day = r["stamp"].strftime("%Y%m%d")
