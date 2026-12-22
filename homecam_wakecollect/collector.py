@@ -17,6 +17,7 @@ what the camera heard and answered, or that it gave up. The rest of the sound on
 counts of today.
 """
 import collections
+import csv
 import datetime
 import io
 import json
@@ -123,7 +124,8 @@ def handle(stamp: datetime.datetime, score: float, pcm: bytes):
         return
     text = stt(pcm)
     folder = "unknown" if not text else ("pos" if HOMECAM.search(text) else "neg")
-    name = f"{stamp.strftime('%Y%m%d_%H%M%S')}_{int(score * 100):02d}.wav"
+    # _x: speech-to-text worked but found no words, so there is no point in trying again
+    name = f"{stamp.strftime('%Y%m%d_%H%M%S')}_{int(score * 100):02d}{'_x' if text == '' else ''}.wav"
     with open(f"{OUT}/{folder}/{name}", "wb") as f:
         f.write(wav_bytes(pcm))
     with open(f"{OUT}/log.csv", "a", encoding="utf-8") as f:
@@ -133,7 +135,7 @@ def handle(stamp: datetime.datetime, score: float, pcm: bytes):
 
 def resort_unknown():
     """clips left in unknown/ (speech check failed earlier): try the speech check again and move them"""
-    names = sorted(n for n in os.listdir(f"{OUT}/unknown") if n.endswith(".wav"))
+    names = sorted(n for n in os.listdir(f"{OUT}/unknown") if n.endswith(".wav") and not n.endswith("_x.wav"))[:20]
     if not names or not TOKEN:
         return
     moved = {"pos": 0, "neg": 0}
@@ -144,7 +146,10 @@ def resort_unknown():
         except Exception:  # noqa: BLE001
             continue
         text = stt(pcm)
+        if text is None:
+            break        # speech-to-text is busy or down: leave the rest for the next hour
         if not text:
+            os.replace(f"{OUT}/unknown/{name}", f"{OUT}/unknown/{name[:-4]}_x.wav")
             continue
         folder = "pos" if HOMECAM.search(text) else "neg"
         os.replace(f"{OUT}/unknown/{name}", f"{OUT}/{folder}/{name}")
@@ -217,7 +222,7 @@ def cam_fx():
 def watch_camera():
     """poll the camera's assistant state; 'listen' with a new time = the camera just chimed"""
     global rec
-    last_at = None
+    last_at, idle = None, False    # idle: the camera was done since the last wake (a follow-up also says listen)
     while True:
         try:
             j = cam_fx()
@@ -226,7 +231,7 @@ def watch_camera():
             continue
         off = j["now"] - time.time()             # camera clock - our clock
         fx, at = j.get("fx"), j.get("at", 0)
-        if last_at is not None and fx == "listen" and at != last_at:   # (the state found at start is not a wake)
+        if last_at is not None and idle and fx == "listen" and at != last_at:   # (the state found at start is not a wake)
             t_wake = at - off
             with rec_lock:
                 if rec is None:
@@ -238,7 +243,7 @@ def watch_camera():
             if rec is not None and rec["stop_at"] is None and (fx == "done" or time.time() - rec["t_wake"] > TALK_MAX_S):
                 rec["q"], rec["a"] = j.get("q", ""), j.get("a", "")
                 rec["stop_at"] = time.time() + 3   # the mic stream lags the camera a little
-        last_at = at
+        last_at, idle = at, fx == "done"
         time.sleep(0.5)
 
 
@@ -323,8 +328,7 @@ def wake_loop():
 def load_wake_counts():
     """today's counts survive a restart (from wakes.csv)"""
     try:
-        for line in open(f"{OUT}/wakes.csv", encoding="utf-8"):
-            p = line.split(",")
+        for p in csv.reader(open(f"{OUT}/wakes.csv", encoding="utf-8")):
             if len(p) > 4:
                 day = p[0][:10].replace("-", "")
                 wake_day[f"{day} {p[2]}"] += 1

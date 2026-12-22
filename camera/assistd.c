@@ -194,8 +194,14 @@ static int g_loud;
 static double floor_sum;                        /* room loudness in the first 0.8 s of the window */
 static int floor_cnt;
 
+/* state of the question HA is working on (watched by ww_thread) */
+static volatile long g_run_at;                  /* pipeline requested */
+static volatile long g_stop_at;                 /* end of speech: told by HA, or forced by us */
+static volatile int g_voice, g_heard;           /* HA heard speech / HA sent the text */
+
 static void send_run_pipeline(void)
 {
+    g_voice = 0; g_stop_at = 0; g_run_at = now_ms(); g_heard = 0;      /* g_heard last: it arms the watch */
     send_event("run-pipeline",
                "{\"start_stage\":\"asr\",\"end_stage\":\"tts\",\"restart_on_end\":false,"
                "\"snd_format\":{\"rate\":16000,\"width\":2,\"channels\":1}}", NULL, 0);
@@ -622,7 +628,7 @@ static void on_wake(const char *name)
     if (access("/tmp/assist_test", F_OK) == 0) { alog("wake word (test): %s", name); chime(); return; }
     if (!g_sat || g_fd < 0) { alog("wake word %s, but HA is not connected", name); return; }
     alog("wake word: %s", name);
-    g_ans = 0; g_fwait = 0; g_followups = 0;
+    g_ans = 0; g_fwait = 0; g_followups = 0; g_heard = 1;
     g_mode = M_ASK;
     g_ask_since = now_ms();
     fx(FX_LISTEN);
@@ -652,8 +658,25 @@ static void *ww_thread(void *arg)
     static char line[4096], data[8192];
     int fails = 0;
     for (;;) {
-        /* a question that never ends (no answer, no error) gives up after 60 s */
-        if (g_mode == M_ASK && now_ms() - g_ask_since > 60000) back_to_wake("timeout");
+        /* HA must turn the question into text soon. No speech for 15 s (20 s in all): tell HA the
+         * audio is over. Still no text or error 10 s after the end of speech: HA hangs, so go back to
+         * the wake word and drop the connection; HA reconnects with a fresh satellite. */
+        if (g_mode == M_ASK && !g_fwait && !g_heard && !g_ans) {
+            long t = now_ms();
+            if (!g_stop_at && t - g_run_at > (g_voice ? 20000 : 15000)) {
+                alog("listening too long (%s), ending the question", g_voice ? "speech never ended" : "no speech");
+                g_stream = 0;
+                g_stop_at = t;
+                send_event("audio-stop", NULL, NULL, 0);
+            } else if (g_stop_at && t - g_stop_at > 10000) {
+                back_to_wake("HA does not answer");
+                pthread_mutex_lock(&g_wlock);
+                if (g_fd >= 0) shutdown(g_fd, SHUT_RDWR);
+                pthread_mutex_unlock(&g_wlock);
+            }
+        }
+        /* text sent, but no answer audio within 60 s */
+        if (g_mode == M_ASK && !g_ans && now_ms() - g_ask_since > 60000) back_to_wake("timeout");
         if (g_mode == M_ASK && g_fwait && now_ms() - g_ask_since > 6800) { g_fwait = 0; back_to_wake("no follow-up"); }
         if (g_mode != M_WAKE || !g_sat) { sleep_ms(200); continue; }
         int fd = ww_connect();
@@ -751,11 +774,12 @@ static void serve(int fd)
         else if (!strcmp(type, "ping")) { char t[128]; jstr(data, "text", t, sizeof t); char d[200]; snprintf(d, sizeof d, "{\"text\":\"%s\"}", t); send_event("pong", t[0] ? d : NULL, NULL, 0); }
         else if (!strcmp(type, "run-satellite")) { alog("run-satellite"); g_sat = 1; }
         else if (!strcmp(type, "pause-satellite")) { alog("pause-satellite"); g_sat = 0; back_to_wake("paused"); }
-        else if (!strcmp(type, "voice-started")) fx_heard();
-        else if (!strcmp(type, "voice-stopped")) { if (g_fx == FX_LISTEN || g_fx == FX_HEARD) fx(FX_THINK); }
+        else if (!strcmp(type, "voice-started")) { g_voice = 1; fx_heard(); }
+        else if (!strcmp(type, "voice-stopped")) { if (g_mode == M_ASK && !g_stop_at) { g_stop_at = now_ms(); alog("speech ended"); } if (g_fx == FX_LISTEN || g_fx == FX_HEARD) fx(FX_THINK); }
         else if (!strcmp(type, "transcript")) {
             char t[512]; jstr(data, "text", t, sizeof t); alog("heard: %s", t);
             g_stream = 0;                                     /* HA has the question */
+            g_heard = 1; g_ask_since = now_ms();
             if (g_mode == M_ASK && g_fx != FX_THINK) fx(FX_THINK);
         }
         else if (!strcmp(type, "synthesize")) { char t[1024]; jstr(data, "text", t, sizeof t); alog("answer: %s", t); }
@@ -883,6 +907,7 @@ static void *cue_thread(void *arg)
         if (!strncmp(w, "sleep", 5)) { alog("cue: sleep"); cue_sleep(); }
         else if (!strncmp(w, "end", 3)) cue_end();
         else if (!strncmp(w, "think", 5)) cue_think();
+        else if (!strncmp(w, "ask", 3)) on_wake("manual");      /* for testing without the wake word */
     }
     return NULL;
 }
